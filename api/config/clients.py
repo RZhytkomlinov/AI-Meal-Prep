@@ -1,0 +1,125 @@
+"""
+Azure SDK clients, created once per process and shared.
+
+Two problems in the first version are fixed here:
+
+1. Clients were built at import time from module-level settings. Importing a
+   router therefore opened connections, and nothing was ever closed.
+2. The synchronous SDK clients were called from ``async def`` endpoints, so
+   every Cosmos/Search/Blob call blocked the event loop. These are the
+   ``.aio`` clients and are awaited.
+
+Keyless is the default: when a service's key is absent we authenticate with
+``DefaultAzureCredential`` (``az login`` locally, Managed Identity in Azure).
+The required data-plane roles are listed in ``docs/azure-resources.md``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from azure.core.credentials import AzureKeyCredential
+from azure.cosmos.aio import CosmosClient, DatabaseProxy
+from azure.identity.aio import DefaultAzureCredential
+from azure.search.documents.aio import SearchClient
+from azure.storage.blob.aio import BlobServiceClient, ContainerClient
+
+from config.logger import logger
+from config.settings import Settings
+
+
+@dataclass(slots=True)
+class AzureClients:
+    """Holds every long-lived Azure client for the process lifetime."""
+
+    settings: Settings
+    credential: DefaultAzureCredential | None
+    cosmos: CosmosClient | None
+    cosmos_db: DatabaseProxy | None
+    search: SearchClient | None
+    blob: BlobServiceClient | None
+
+    @classmethod
+    async def create(cls, settings: Settings) -> AzureClients:
+        credential: DefaultAzureCredential | None = None
+
+        def _credential() -> DefaultAzureCredential:
+            nonlocal credential
+            if credential is None:
+                credential = DefaultAzureCredential()
+            return credential
+
+        cosmos: CosmosClient | None = None
+        cosmos_db: DatabaseProxy | None = None
+        if settings.cosmos.endpoint:
+            if settings.cosmos.uses_key:
+                logger.warning("Cosmos: key auth (prefer RBAC with Managed Identity)")
+                cosmos = CosmosClient(settings.cosmos.endpoint, credential=settings.cosmos.key)
+            else:
+                cosmos = CosmosClient(settings.cosmos.endpoint, credential=_credential())
+            cosmos_db = cosmos.get_database_client(settings.cosmos.database)
+
+        search: SearchClient | None = None
+        if settings.search.endpoint:
+            search_cred = (
+                AzureKeyCredential(settings.search.key)
+                if settings.search.uses_key
+                else _credential()
+            )
+            if settings.search.uses_key:
+                logger.warning("AI Search: key auth (prefer RBAC with Managed Identity)")
+            search = SearchClient(
+                endpoint=settings.search.endpoint,
+                index_name=settings.search.index_name,
+                credential=search_cred,
+            )
+
+        blob: BlobServiceClient | None = None
+        if settings.blob.uses_connection_string:
+            logger.warning("Blob: connection string auth (prefer account_url + Managed Identity)")
+            blob = BlobServiceClient.from_connection_string(settings.blob.connection_string)
+        elif settings.blob.account_url:
+            blob = BlobServiceClient(settings.blob.account_url, credential=_credential())
+
+        logger.info(
+            "Azure clients ready (cosmos=%s search=%s blob=%s)",
+            cosmos is not None,
+            search is not None,
+            blob is not None,
+        )
+        return cls(
+            settings=settings,
+            credential=credential,
+            cosmos=cosmos,
+            cosmos_db=cosmos_db,
+            search=search,
+            blob=blob,
+        )
+
+    # --- accessors that fail loudly instead of returning None ---
+
+    def require_cosmos(self) -> DatabaseProxy:
+        if self.cosmos_db is None:
+            raise RuntimeError("Cosmos DB is not configured (set COSMOS_ENDPOINT)")
+        return self.cosmos_db
+
+    def require_search(self) -> SearchClient:
+        if self.search is None:
+            raise RuntimeError("Azure AI Search is not configured (set SEARCH_ENDPOINT)")
+        return self.search
+
+    def require_blob_container(self) -> ContainerClient:
+        if self.blob is None:
+            raise RuntimeError(
+                "Blob Storage is not configured (set BLOB_ACCOUNT_URL or BLOB_CONNECTION_STRING)"
+            )
+        return self.blob.get_container_client(self.settings.blob.container)
+
+    async def aclose(self) -> None:
+        for client in (self.search, self.blob, self.cosmos, self.credential):
+            if client is None:
+                continue
+            try:
+                await client.close()
+            except Exception:  # pragma: no cover - best effort on shutdown
+                logger.exception("Error closing %s", type(client).__name__)

@@ -1,0 +1,112 @@
+# Local development stack: API + the three MCP tool servers + emulators for
+# Blob, Cosmos and SQL Server. Nothing here needs an Azure subscription.
+#
+#   docker compose up -d        bring everything up
+#   docker compose logs -f api  follow the API
+#
+# First run against the local SQL container:
+#   docker compose exec api alembic upgrade head
+
+name: aib2b
+
+services:
+  api:
+    build:
+      context: ./api
+      target: base
+    ports: ["8000:8000"]
+    env_file: ./api/.env
+    environment:
+      APP_ENV: local
+      # Point at the containers rather than localhost.
+      AZURE_SQL_SERVER: sqlserver
+      AZURE_SQL_DATABASE: mealplanner
+      USE_DB_AUTH_MI: "false"
+      AZURE_SQL_USER: sa
+      AZURE_SQL_PASSWORD: ${SQL_PASSWORD:-Your_password123}
+      AZURE_SQL_TRUST_SERVER_CERT: "yes"
+      COSMOS_ENDPOINT: https://cosmos:8081/
+      BLOB_CONNECTION_STRING: >-
+        DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;
+      MCP_NUTRITION_URL: http://mcp-nutrition:8001/mcp
+      MCP_PANTRY_URL: http://mcp-pantry:8002/mcp
+      MCP_GROCERY_URL: http://mcp-grocery:8003/mcp
+    depends_on:
+      sqlserver: {condition: service_healthy}
+      azurite: {condition: service_started}
+    volumes:
+      # Live reload while developing.
+      - ./api:/app
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  mcp-nutrition:
+    build: {context: ./api, target: mcp-server}
+    ports: ["8001:8001"]
+    env_file: ./api/.env
+    command: ["python", "-m", "mcp_servers.nutrition_server.main"]
+
+  mcp-pantry:
+    build: {context: ./api, target: mcp-server}
+    ports: ["8002:8002"]
+    env_file: ./api/.env
+    environment:
+      COSMOS_ENDPOINT: https://cosmos:8081/
+    command: ["python", "-m", "mcp_servers.pantry_server.main"]
+    depends_on:
+      cosmos: {condition: service_started}
+
+  mcp-grocery:
+    build: {context: ./api, target: mcp-server}
+    ports: ["8003:8003"]
+    env_file: ./api/.env
+    command: ["python", "-m", "mcp_servers.grocery_server.main"]
+
+  ui:
+    image: node:22-alpine
+    working_dir: /app
+    ports: ["3000:3000"]
+    volumes:
+      - ./simple_ui:/app
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 3000"
+
+  # Azure SQL Edge is the lighter option but is not available for arm64;
+  # mssql/server works on both and is what Azure SQL actually runs.
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${SQL_PASSWORD:-Your_password123}
+      MSSQL_PID: Developer
+    ports: ["1433:1433"]
+    volumes: [sqldata:/var/opt/mssql]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  # Blob emulator. The connection string above uses Azurite's well-known
+  # development account - it is public by design, not a leaked secret.
+  azurite:
+    image: mcr.microsoft.com/azure-storage/azurite:latest
+    command: ["azurite", "--blobHost", "0.0.0.0", "--queueHost", "0.0.0.0", "--location", "/data"]
+    ports: ["10000:10000", "10001:10001"]
+    volumes: [azuritedata:/data]
+
+  # The Cosmos emulator is heavy (needs ~3 GB) and serves a self-signed
+  # certificate. Start it only when you are working on Cosmos:
+  #   docker compose up -d cosmos
+  cosmos:
+    image: mcr.microsoft.com/cosmosdb/linux/azure-cosmos-emulator:latest
+    profiles: ["cosmos"]
+    environment:
+      AZURE_COSMOS_EMULATOR_PARTITION_COUNT: 3
+      AZURE_COSMOS_EMULATOR_ENABLE_DATA_PERSISTENCE: "true"
+    ports: ["8081:8081", "10250-10255:10250-10255"]
+    volumes: [cosmosdata:/tmp/cosmos/appdata]
+
+volumes:
+  sqldata:
+  azuritedata:
+  cosmosdata:

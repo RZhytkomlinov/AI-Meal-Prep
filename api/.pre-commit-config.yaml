@@ -1,0 +1,32 @@
+# Install once: uv run pre-commit install
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        # uv.lock and package-lock.json are legitimately large.
+        args: ["--maxkb=2048"]
+      # Refuses a commit containing a private key.
+      - id: detect-private-key
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.9.6
+    hooks:
+      - id: ruff
+        args: [--fix]
+        files: ^api/
+      - id: ruff-format
+        files: ^api/
+
+  - repo: local
+    hooks:
+      - id: no-env-files
+        name: block .env files
+        entry: bash -c 'git diff --cached --name-only | grep -E "(^|/)\.env$|(^|/)\.env\.(local|dev|prod)$" && { echo "Refusing to commit a .env file"; exit 1; } || exit 0'
+        language: system
+        pass_filenames: false

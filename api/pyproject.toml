@@ -1,0 +1,123 @@
+[project]
+name = "api"
+version = "0.1.0"
+description = "AI meal-planning API: FastAPI + LangGraph on Azure"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aioodbc>=0.5.0",
+    "alembic>=1.19.1",
+    "azure-cosmos>=4.16.3",
+    "azure-identity>=1.25.3",
+    "azure-search-documents>=12.0.0",
+    "azure-storage-blob>=12.30.0",
+    "cryptography>=50.0.0",
+    "fastapi[standard]>=0.139.0",
+    "httpx>=0.28.1",
+    "langchain>=1.3.16",
+    "langchain-mcp-adapters>=0.3.1",
+    "langchain-openai>=1.6.0",
+    "langchain-text-splitters>=1.1.2",
+    "langgraph>=1.2.11",
+    "mcp>=2.1.0",
+    "pydantic>=2.13.4",
+    "pydantic-settings>=2.15.0",
+    "pyjwt>=2.13.0",
+    "pyodbc>=5.3.0",
+    "sqlalchemy>=2.0.51",
+]
+
+[dependency-groups]
+dev = [
+    "aiosqlite>=0.20.0",
+    "mypy>=1.14.0",
+    "pre-commit>=4.0.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.9.0",
+    "types-pyjwt>=1.7.1",
+]
+
+# ---------------------------------------------------------------------------
+# ruff: linter + formatter
+# ---------------------------------------------------------------------------
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["alembic/versions", ".venv"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes - undefined names, unused imports
+    "I",         # isort
+    "B",         # bugbear
+    "UP",        # pyupgrade
+    "ASYNC",     # async correctness (blocking calls in async def)
+    "S",         # bandit security checks
+    "RUF",
+]
+ignore = [
+    "E501",   # line length is the formatter's job
+    "B008",   # FastAPI's Depends() in defaults is the documented pattern
+    "S104",   # binding 0.0.0.0 is correct inside a container
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests assert, use fixtures as defaults, and hardcode dummy secrets.
+"tests/*" = ["S101", "S105", "S106", "ARG001"]
+# env.py must set sys.path before importing application modules.
+"alembic/env.py" = ["E402"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "agent", "config", "cruds", "dependencies", "exceptions",
+    "mcp_client", "models", "rags", "routers", "schemas", "services",
+]
+
+# ---------------------------------------------------------------------------
+# mypy
+# ---------------------------------------------------------------------------
+[tool.mypy]
+python_version = "3.11"
+plugins = ["pydantic.mypy"]
+# Flat layout: api/ is the import root, so packages are top-level. Without
+# these two, mypy sees agent/state.py as both "state" and "agent.state".
+mypy_path = "."
+explicit_package_bases = true
+namespace_packages = true
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+no_implicit_optional = true
+check_untyped_defs = true
+disallow_untyped_defs = false   # tighten per-module as the codebase settles
+exclude = ["alembic/versions/", "mcp_servers/", "\\.venv/"]
+
+[[tool.mypy.overrides]]
+# These ship without complete type information.
+module = [
+    "azure.*", "langchain.*", "langchain_core.*", "langchain_mcp_adapters.*",
+    "langgraph.*",
+]
+ignore_missing_imports = true
+
+
+# ---------------------------------------------------------------------------
+# pytest
+# ---------------------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q --strict-markers --strict-config"
+markers = [
+    "integration: needs live Azure resources; deselect with -m 'not integration'",
+]
+filterwarnings = ["error::DeprecationWarning"]
+
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*", "alembic/*", ".venv/*", "mcp_servers/*"]
