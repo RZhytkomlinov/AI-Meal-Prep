@@ -45,6 +45,9 @@ async def ready(request: Request, response: Response) -> ReadinessOut:
         checks["search"] = "ok" if clients.search is not None else "not configured"
         checks["blob"] = "ok" if clients.blob is not None else "not configured"
 
+    queue = getattr(request.app.state, "ingestion_queue", None)
+    checks["ingestion_queue"] = "ok" if queue is not None else "not configured"
+
     is_ready = all(not v.startswith("error") for v in checks.values())
     if not is_ready:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

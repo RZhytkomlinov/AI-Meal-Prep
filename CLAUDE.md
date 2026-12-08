@@ -13,8 +13,10 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   services/           business logic (SQL via cruds, Cosmos via cosmos_service)
   routers/            HTTP layer only - no business logic
   dependencies/       FastAPI DI wiring
-  agent/              LangGraph graph, state and nodes
-  rags/               AI Search index schema, ingestion, retrieval
+  agent/              LangGraph graph, state, nodes and tools
+  rags/               index schema, parsing, chunking, extraction,
+                      ingestion queue, worker, retrieval, allergen taxonomy
+  evals/              retrieval evaluation: corpus, gold questions, metrics
   mcp_client/         MCP client the agent uses
   mcp_servers/        three standalone MCP tool servers
   alembic/            migrations
@@ -37,7 +39,14 @@ uv run mypy .
 uv run alembic upgrade head
 uv run alembic revision --autogenerate -m "description"
 uv run python -m rags.index_schema      # create/update the search index
+uv run python -m rags.worker            # ingestion worker (own process)
 uv run pre-commit install               # once per clone
+
+# retrieval evaluation
+uv run python -m evals.build_corpus                        # write the corpus files
+uv run python -m evals.run_retrieval_eval --ingest         # index it
+uv run python -m evals.run_retrieval_eval --modes keyword,vector,hybrid \
+  --out evals/results.md
 ```
 
 Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
@@ -72,9 +81,32 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - Tests must not touch the network. `tests/conftest.py` points
   `API_ENV_FILE` at a nonexistent path so a local `.env` cannot leak in.
 
+## Retrieval notes
+
+- **Ingestion is asynchronous.** Upload stores the blob, writes a
+  `recipe_document` row and enqueues a message; a worker parses, chunks, tags,
+  embeds and indexes. Upload returns 202 and the client polls
+  `GET /recipes/{id}`. Do not move this work back into the request.
+- **Chunk by recipe, not by character count.** `rags/chunking.py` splits a
+  file into recipes and each recipe into title / ingredients / method / notes,
+  and prefixes every chunk with the recipe title. An ingredient list cut in
+  half retrieves badly, and a title-less chunk embeds as anonymous pantry text.
+- **Allergens are deterministic.** `rags/allergens.py` is the single source of
+  truth, used at index time and (next phase) by the guard node. Never match an
+  allergen with `in` on a raw string: that flags coconut as a tree nut and
+  misses satay. Add new cases to the taxonomy and to `tests/test_allergens.py`.
+- **Filters are access control.** `rags/filters.py` builds every OData filter,
+  and every interpolated value goes through `escape_odata`. Scope comes from
+  the authenticated user, never from a request body or a model.
+- **Search results are collapsed per recipe.** The index holds several chunks
+  per recipe, so the retriever over-fetches and keeps the best chunk per
+  `document_id`.
+- Semantic reranking needs the Basic tier or higher. It is off by default and
+  the retriever falls back automatically if the service refuses it.
+
 ## State of play
 
-Phase 0 (foundation) is done: settings, DI, lifespan, schema, tooling, tests.
+Phase 0 (foundation) and Phase 1 (retrieval) are done.
 
 Known-wrong behaviour, deliberately left with failing tests that describe it
 (`tests/test_agent_graph.py`, marked `xfail(strict=True)`):

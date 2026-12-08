@@ -1,0 +1,171 @@
+"""
+Fake Azure clients, so the ingestion pipeline can be tested end to end with
+no search service, no storage account and no model.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+class FakeAsyncIterator:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = list(items)
+
+    def __aiter__(self) -> FakeAsyncIterator:
+        return self
+
+    async def __anext__(self) -> Any:
+        if not self._items:
+            raise StopAsyncIteration
+        return self._items.pop(0)
+
+
+class FakeSearchResults(FakeAsyncIterator):
+    """Mimics the paged result object, including its awaitable accessors."""
+
+    def __init__(
+        self,
+        items: list[dict],
+        facets: dict | None = None,
+        count: int | None = None,
+    ) -> None:
+        super().__init__(items)
+        self._facets = facets or {}
+        self._count = count if count is not None else len(items)
+
+    async def get_facets(self) -> dict:
+        return self._facets
+
+    async def get_count(self) -> int:
+        return self._count
+
+
+class FakeIndexResult:
+    def __init__(self, key: str, succeeded: bool = True, error: str | None = None) -> None:
+        self.key = key
+        self.succeeded = succeeded
+        self.error_message = error
+
+
+class FakeSearchClient:
+    """Records what it was asked to do, so assertions can be made about the
+    query that was built rather than only about the result."""
+
+    def __init__(self, documents: list[dict] | None = None) -> None:
+        self.existing = documents or []
+        self.uploaded: list[dict] = []
+        self.deleted: list[dict] = []
+        self.search_calls: list[dict] = []
+        self.fail_upload_keys: set[str] = set()
+
+    async def search(self, **kwargs: Any) -> FakeSearchResults:
+        self.search_calls.append(kwargs)
+        select = kwargs.get("select")
+        items = self.existing
+        if select:
+            items = [{k: v for k, v in item.items() if k in select} for item in items]
+        return FakeSearchResults(items)
+
+    async def upload_documents(self, documents: list[dict]) -> list[FakeIndexResult]:
+        self.uploaded.extend(documents)
+        return [
+            FakeIndexResult(
+                document["id"],
+                succeeded=document["id"] not in self.fail_upload_keys,
+                error="rejected" if document["id"] in self.fail_upload_keys else None,
+            )
+            for document in documents
+        ]
+
+    async def delete_documents(self, documents: list[dict]) -> list[FakeIndexResult]:
+        self.deleted.extend(documents)
+        return [FakeIndexResult(document["id"]) for document in documents]
+
+    async def close(self) -> None:
+        return None
+
+
+class FakeBlobStream:
+    def __init__(self, content: bytes) -> None:
+        self._content = content
+
+    async def readall(self) -> bytes:
+        return self._content
+
+
+class FakeContainerClient:
+    def __init__(self) -> None:
+        self.blobs: dict[str, bytes] = {}
+        self.deleted: list[str] = []
+
+    async def upload_blob(self, name: str, data: bytes, overwrite: bool = False, **_: Any):
+        if name in self.blobs and not overwrite:
+            raise RuntimeError("blob exists")
+        self.blobs[name] = data
+        return {"name": name}
+
+    async def download_blob(self, name: str) -> FakeBlobStream:
+        from azure.core.exceptions import ResourceNotFoundError
+
+        if name not in self.blobs:
+            raise ResourceNotFoundError(f"no blob {name}")
+        return FakeBlobStream(self.blobs[name])
+
+    async def delete_blob(self, name: str) -> None:
+        from azure.core.exceptions import ResourceNotFoundError
+
+        if name not in self.blobs:
+            raise ResourceNotFoundError(f"no blob {name}")
+        del self.blobs[name]
+        self.deleted.append(name)
+
+    async def close(self) -> None:
+        return None
+
+
+class FakeQueue:
+    """In-memory stand-in for the ingestion queue."""
+
+    def __init__(self, fail_on_send: bool = False) -> None:
+        self.sent: list[Any] = []
+        self.fail_on_send = fail_on_send
+
+    async def send(self, message: Any) -> None:
+        if self.fail_on_send:
+            raise RuntimeError("queue unavailable")
+        self.sent.append(message)
+
+    async def receive(self, max_messages: int) -> list[Any]:
+        return []
+
+    async def complete(self, received: Any) -> None:
+        return None
+
+    async def abandon(self, received: Any) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
+
+
+class FakeEmbeddings:
+    """Deterministic vectors: hash-derived, so results are stable and a
+    dimension mismatch can be forced on purpose."""
+
+    def __init__(self, dimensions: int = 1536) -> None:
+        self.dimensions = dimensions
+        self.document_calls: list[list[str]] = []
+        self.query_calls: list[str] = []
+
+    def _vector(self, text: str) -> list[float]:
+        seed = sum(ord(character) for character in text) or 1
+        return [((seed * (index + 1)) % 1000) / 1000 for index in range(self.dimensions)]
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
+        self.document_calls.append(list(texts))
+        return [self._vector(text) for text in texts]
+
+    async def aembed_query(self, text: str) -> list[float]:
+        self.query_calls.append(text)
+        return self._vector(text)

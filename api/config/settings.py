@@ -106,8 +106,13 @@ class SearchSettings(BaseSettings):
     endpoint: str = ""
     key: str = ""
     index_name: str = "recipes-index"
-    semantic_config_name: str = "default-semantic"
-    vector_profile_name: str = "default-profile"
+    semantic_config_name: str = "recipes-semantic"
+    vector_profile_name: str = "recipes-vector"
+    scoring_profile_name: str = "recipes-boost"
+    # Semantic (L2) reranking needs the Basic tier or higher with the semantic
+    # ranker enabled. Left off so a Free-tier service still works; queries
+    # simply skip the rerank.
+    use_semantic_ranker: bool = False
 
     @property
     def uses_key(self) -> bool:
@@ -124,6 +129,11 @@ class BlobSettings(BaseSettings):
     container: str = "recipe-uploads"
 
     @property
+    def queue_account_url(self) -> str:
+        """Queues live on the same storage account as the blobs."""
+        return self.account_url.replace(".blob.", ".queue.") if self.account_url else ""
+
+    @property
     def uses_connection_string(self) -> bool:
         return bool(self.connection_string)
 
@@ -131,6 +141,38 @@ class BlobSettings(BaseSettings):
     def _need_one_target(self) -> BlobSettings:
         # Not fatal at import; the client factory raises only when Blob is used.
         return self
+
+
+class IngestionSettings(BaseSettings):
+    """The recipe ingestion pipeline.
+
+    Ingestion is asynchronous: the upload endpoint stores the file and
+    enqueues it, then a worker parses, chunks, extracts metadata, embeds and
+    indexes it. Parsing a PDF and embedding thirty chunks takes seconds, which
+    is far too long to hold an HTTP request open.
+    """
+
+    model_config = SettingsConfigDict(**_COMMON, env_prefix="INGEST_")
+
+    queue_name: str = "recipe-ingestion"
+    # Storage Queue messages are capped at 64 KiB, so the message carries a
+    # blob pointer rather than the file.
+    max_upload_bytes: int = 10 * 1024 * 1024
+    chunk_size: int = 900
+    chunk_overlap: int = 120
+    embedding_batch_size: int = 32
+    # How long a worker claims a message before it becomes visible again.
+    # Must exceed the slowest realistic parse + embed.
+    visibility_timeout_seconds: int = 300
+    poll_interval_seconds: float = 2.0
+    max_attempts: int = 3
+    # Local development without a queue service: hand work to an asyncio task
+    # in the API process instead. Never set this in a deployed environment -
+    # work is lost on restart and does not scale past one replica.
+    use_in_process_queue: bool = False
+    # Skip the LLM metadata pass (allergens, cuisine, diet tags). Useful for
+    # tests and for bulk-loading a corpus without spending tokens.
+    extract_metadata: bool = True
 
 
 class LLMSettings(BaseSettings):
@@ -185,6 +227,7 @@ class Settings(BaseSettings):
     search: SearchSettings = Field(default_factory=SearchSettings)
     blob: BlobSettings = Field(default_factory=BlobSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
+    ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     foundry: FoundrySettings = Field(default_factory=FoundrySettings)
     mcp: MCPSettings = Field(default_factory=MCPSettings)
 

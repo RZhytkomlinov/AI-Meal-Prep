@@ -6,9 +6,9 @@ confirmation before committing a grocery list.
 
 Python 3.11 · FastAPI · LangGraph · Azure AI Search · Azure AI Foundry · Azure SQL · Cosmos DB · Blob Storage · MCP
 
-> **Status: Phase 0 of 5 complete.** Foundation, schema, dependency injection
-> and the test suite are in place. The agent graph runs but has two known
-> safety defects, documented below with failing tests. See
+> **Status: Phases 0 and 1 of 5 complete.** Foundation and retrieval are in
+> place. The agent graph runs but has two known safety defects, documented
+> below with failing tests. See
 > [docs/implementation-plan.md](docs/implementation-plan.md).
 
 ## Why it is built this way
@@ -30,6 +30,17 @@ travels in a transport header instead.
 **Grocery lists wait for a human.** Spending money is where an agent should
 stop and ask, so the graph suspends on a LangGraph `interrupt()` and resumes
 once the user approves or edits the list.
+
+**Retrieval is chunked by recipe, not by character count.** A fixed window
+cuts an ingredient list in half, and neither half retrieves well. Files are
+split into recipes and each recipe into its sections, with the title prefixed
+onto every chunk so an ingredient list is findable as part of *that* dish.
+
+**Allergen tagging is deterministic and measured.** Allergens are derived from
+the ingredient list by a word-boundary taxonomy, stored on every chunk, and
+used as a server-side search filter, so an unsafe recipe is never returned at
+all. Ten of the evaluation cases exist only to check that filter: that
+excluding tree nuts drops the almond cake and keeps the coconut curry.
 
 ## Architecture
 
@@ -59,7 +70,14 @@ uv run alembic upgrade head
 uv run uvicorn main:app --reload
 ```
 
-The three MCP servers run separately:
+The ingestion worker runs separately (or set
+`INGEST_USE_IN_PROCESS_QUEUE=true` to run it inside the API for local work):
+
+```bash
+uv run python -m rags.worker
+```
+
+The three MCP servers also run separately:
 
 ```bash
 uv run python -m mcp_servers.nutrition_server.main   # :8001
@@ -71,6 +89,26 @@ Or bring up the whole stack, emulators included, with `docker compose up -d`
 from the repo root.
 
 API docs at `http://localhost:8000/docs`. Frontend: `cd simple_ui && npm install && npm run dev`.
+
+## Retrieval evaluation
+
+Phase 1 claims retrieval got better, so there is a harness that measures it
+rather than an assertion that it did. `evals/` holds a committed synthetic
+corpus of 23 recipes, 40 gold questions and 10 allergen-filter cases, built to
+be awkward on purpose: three near-identical chicken curries so ranking has to
+discriminate, vocabulary gaps (`aubergine`/`eggplant`, `coriander`/`cilantro`)
+that only vector search bridges, hidden allergens (worcestershire is fish,
+miso is soy), and decoys for the substring bug (coconut, nutmeg, butternut).
+
+```bash
+cd api
+uv run python -m evals.run_retrieval_eval --ingest    # index the corpus
+uv run python -m evals.run_retrieval_eval --modes keyword,vector,hybrid
+```
+
+It reports hit@1, recall@k, MRR and nDCG@k per mode, lists the worst queries,
+and exits non-zero if an allergen filter leaks — so it can gate CI. Results
+belong in this README once the numbers are real.
 
 ## Tests
 

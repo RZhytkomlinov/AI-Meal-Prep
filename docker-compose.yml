@@ -27,7 +27,7 @@ services:
       AZURE_SQL_TRUST_SERVER_CERT: "yes"
       COSMOS_ENDPOINT: https://cosmos:8081/
       BLOB_CONNECTION_STRING: >-
-        DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;
+        DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;
       MCP_NUTRITION_URL: http://mcp-nutrition:8001/mcp
       MCP_PANTRY_URL: http://mcp-pantry:8002/mcp
       MCP_GROCERY_URL: http://mcp-grocery:8003/mcp
@@ -38,6 +38,29 @@ services:
       # Live reload while developing.
       - ./api:/app
     command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+
+  # The ingestion worker. Deployed this is a separate Container App so it can
+  # scale on queue depth independently of the API.
+  worker:
+    build: {context: ./api, target: base}
+    env_file: ./api/.env
+    environment:
+      APP_ENV: local
+      AZURE_SQL_SERVER: sqlserver
+      AZURE_SQL_DATABASE: mealplanner
+      USE_DB_AUTH_MI: "false"
+      AZURE_SQL_USER: sa
+      AZURE_SQL_PASSWORD: ${SQL_PASSWORD:-Your_password123}
+      AZURE_SQL_TRUST_SERVER_CERT: "yes"
+      BLOB_CONNECTION_STRING: >-
+        DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;BlobEndpoint=http://azurite:10000/devstoreaccount1;QueueEndpoint=http://azurite:10001/devstoreaccount1;
+      INGEST_USE_IN_PROCESS_QUEUE: "false"
+    depends_on:
+      sqlserver: {condition: service_healthy}
+      azurite: {condition: service_started}
+    volumes:
+      - ./api:/app
+    command: ["python", "-m", "rags.worker"]
 
   mcp-nutrition:
     build: {context: ./api, target: mcp-server}

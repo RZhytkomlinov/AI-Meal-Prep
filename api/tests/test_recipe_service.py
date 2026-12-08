@@ -1,0 +1,226 @@
+"""
+Upload acceptance and deletion.
+
+What matters here is the ordering and the failure modes: the blob is written
+before the row, the row before the message, and a queue failure leaves a
+visible record rather than a file that silently never gets indexed.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from models.recipe_document import IngestionStatus
+from rags.indexer import RecipeIndexer
+from rags.parsers import UnsupportedFileType
+from services.recipe_service import RecipeService, UploadTooLarge
+from tests.fakes import FakeContainerClient, FakeQueue, FakeSearchClient
+
+RECIPE = b"# Carbonara\n\n## Ingredients\n- 400g spaghetti\n- 4 egg yolks\n"
+
+
+@pytest.fixture
+async def user(user_service):
+    return await user_service.get_or_create_user_from_sso({"sub": "uploader"})
+
+
+@pytest.fixture
+def container() -> FakeContainerClient:
+    return FakeContainerClient()
+
+
+@pytest.fixture
+def queue() -> FakeQueue:
+    return FakeQueue()
+
+
+@pytest.fixture
+def service(session, container, queue, settings) -> RecipeService:
+    from cruds.recipe_document import RecipeDocumentCRUD
+
+    return RecipeService(
+        crud=RecipeDocumentCRUD(session),
+        indexer=RecipeIndexer(FakeSearchClient(), container, settings),
+        queue=queue,
+        settings=settings,
+    )
+
+
+async def test_upload_stores_the_blob_and_queues_the_work(service, user, container, queue):
+    document = await service.accept_upload(
+        user=user,
+        filename="carbonara.md",
+        content=RECIPE,
+        content_type="text/markdown",
+    )
+
+    assert document.status == IngestionStatus.PENDING.value
+    assert document.source_blob == f"{user.id}/carbonara.md"
+    assert container.blobs[document.source_blob] == RECIPE
+    assert len(queue.sent) == 1
+    assert queue.sent[0].document_id == document.id
+
+
+async def test_upload_does_not_index_inline(service, user):
+    """The request must return before parsing and embedding, not after."""
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    assert document.chunk_count == 0
+    assert document.indexed_at is None
+
+
+async def test_blob_path_is_scoped_to_the_user(service, user):
+    document = await service.accept_upload(
+        user=user, filename="x.md", content=RECIPE, content_type=None
+    )
+    assert document.source_blob.startswith(f"{user.id}/")
+
+
+async def test_path_traversal_cannot_escape_the_user_prefix(service, user):
+    document = await service.accept_upload(
+        user=user, filename="../../etc/passwd.md", content=RECIPE, content_type=None
+    )
+    assert document.source_blob == f"{user.id}/passwd.md"
+
+
+async def test_reupload_updates_the_same_row(service, user, queue):
+    """Otherwise a user's list fills with duplicates of the same file."""
+    first = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    second = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE + b"- pepper\n", content_type=None
+    )
+
+    assert first.id == second.id
+    assert second.status == IngestionStatus.PENDING.value
+    assert len(queue.sent) == 2
+
+
+async def test_reupload_resets_a_previous_failure(service, user, session):
+    from cruds.recipe_document import RecipeDocumentCRUD
+
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    await RecipeDocumentCRUD(session).mark_failed(document.id, "boom")
+
+    again = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    assert again.status == IngestionStatus.PENDING.value
+    assert again.error is None
+    assert again.attempts == 0
+
+
+async def test_oversized_upload_is_rejected(service, user, settings, monkeypatch):
+    monkeypatch.setattr(settings.ingestion, "max_upload_bytes", 10)
+    with pytest.raises(UploadTooLarge):
+        await service.accept_upload(
+            user=user, filename="big.md", content=b"x" * 100, content_type=None
+        )
+
+
+async def test_unsupported_type_is_rejected_before_storing(service, user, container):
+    """Rejected at the point the user can act on it, rather than failing
+    asynchronously in the worker."""
+    with pytest.raises(UnsupportedFileType):
+        await service.accept_upload(
+            user=user, filename="photo.jpeg", content=b"\xff\xd8\xff\xe0x", content_type=None
+        )
+    assert container.blobs == {}
+
+
+async def test_empty_upload_is_rejected(service, user):
+    with pytest.raises(UnsupportedFileType):
+        await service.accept_upload(user=user, filename="empty.md", content=b"", content_type=None)
+
+
+async def test_a_queue_failure_is_recorded_not_swallowed(session, user, container, settings):
+    """The blob and row exist, so this is recoverable - but the user must be
+    told the file will not be indexed until it is requeued."""
+    from cruds.recipe_document import RecipeDocumentCRUD
+
+    service = RecipeService(
+        crud=RecipeDocumentCRUD(session),
+        indexer=RecipeIndexer(FakeSearchClient(), container, settings),
+        queue=FakeQueue(fail_on_send=True),
+        settings=settings,
+    )
+
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    assert document.status == IngestionStatus.FAILED.value
+    assert "queue" in (document.error or "").lower()
+
+
+async def test_requeue_resets_status_and_sends_again(service, user, queue, session):
+    from cruds.recipe_document import RecipeDocumentCRUD
+
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    await RecipeDocumentCRUD(session).mark_failed(document.id, "transient")
+    await session.refresh(document)
+
+    requeued = await service.requeue(document)
+    assert requeued.status == IngestionStatus.PENDING.value
+    assert requeued.error is None
+    assert len(queue.sent) == 2
+
+
+async def test_delete_removes_chunks_blob_and_row(session, user, container, settings, queue):
+    from cruds.recipe_document import RecipeDocumentCRUD
+
+    crud = RecipeDocumentCRUD(session)
+    search = FakeSearchClient(documents=[{"id": "d_0", "document_id": "d"}])
+    service = RecipeService(
+        crud=crud,
+        indexer=RecipeIndexer(search, container, settings),
+        queue=queue,
+        settings=settings,
+    )
+
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    blob_path = document.source_blob
+
+    removed = await service.delete(document)
+    assert removed == 1
+    assert blob_path not in container.blobs
+    assert await crud.get_for_user(document.id, user.id) is None
+
+
+# --- ownership scoping -----------------------------------------------------
+
+
+async def test_documents_are_only_visible_to_their_owner(session, user, user_service, service):
+    """Fetching by id alone and checking ownership afterwards is how an
+    endpoint leaks another user's document."""
+    from cruds.recipe_document import RecipeDocumentCRUD
+
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    other = await user_service.get_or_create_user_from_sso({"sub": "someone-else"})
+
+    crud = RecipeDocumentCRUD(session)
+    assert await crud.get_for_user(document.id, user.id) is not None
+    assert await crud.get_for_user(document.id, other.id) is None
+
+
+async def test_list_is_scoped_and_filterable(session, user, user_service, service):
+    from cruds.recipe_document import RecipeDocumentCRUD
+
+    await service.accept_upload(user=user, filename="a.md", content=RECIPE, content_type=None)
+    await service.accept_upload(user=user, filename="b.md", content=RECIPE, content_type=None)
+    other = await user_service.get_or_create_user_from_sso({"sub": "other"})
+
+    crud = RecipeDocumentCRUD(session)
+    assert len(await crud.list_for_user(user.id)) == 2
+    assert await crud.list_for_user(other.id) == []
+    assert len(await crud.list_for_user(user.id, status="pending")) == 2
+    assert await crud.list_for_user(user.id, status="indexed") == []

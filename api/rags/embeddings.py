@@ -1,22 +1,119 @@
-"""Embedding model accessor.
+"""
+Embeddings: a separate deployment from the chat model, batched and retried.
 
-Separate from the chat model on purpose: the first version passed
-``settings.model_name`` (a chat deployment, gpt-4o-mini) to
-``init_embeddings``, which cannot produce vectors. ``LLM_EMBEDDING_MODEL``
-names a real embedding deployment and must match the index's
-``vector_search_dimensions``.
+The first version called ``init_embeddings(settings.model_name)`` with the
+chat deployment (gpt-4o-mini), which cannot produce vectors at all, and
+embedded every chunk of a file in one unbounded call with no retry. A single
+throttled request there failed the whole upload.
 """
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Sequence
 from functools import lru_cache
 
 from langchain.embeddings import init_embeddings
+from tenacity import (
+    AsyncRetrying,
+    retry_if_exception_type,
+    stop_after_attempt,
+    wait_exponential_jitter,
+)
 
+from config.logger import logger
 from config.settings import get_settings
+
+
+class EmbeddingError(RuntimeError):
+    """Embedding failed after exhausting retries."""
 
 
 @lru_cache(maxsize=1)
 def get_embeddings():
+    """Built on first use so importing this module needs no credentials."""
     settings = get_settings()
     return init_embeddings(settings.llm.embedding_model)
+
+
+def _batched(items: Sequence[str], size: int) -> list[list[str]]:
+    return [list(items[i : i + size]) for i in range(0, len(items), size)]
+
+
+async def _with_retry(coro_factory, *, attempts: int, what: str):
+    """Exponential backoff with jitter.
+
+    Embedding endpoints throttle with 429s under load, and a fixed-delay retry
+    from several workers re-collides; jitter spreads them out.
+    """
+    async for attempt in AsyncRetrying(
+        stop=stop_after_attempt(attempts),
+        wait=wait_exponential_jitter(initial=1, max=30),
+        retry=retry_if_exception_type(Exception),
+        reraise=True,
+    ):
+        with attempt:
+            return await coro_factory()
+    raise EmbeddingError(f"{what} failed after {attempts} attempts")  # pragma: no cover
+
+
+async def embed_documents(
+    texts: Sequence[str], *, batch_size: int | None = None, attempts: int = 4
+) -> list[list[float]]:
+    """Embed many texts, in batches, preserving input order.
+
+    Batches are embedded sequentially rather than with ``asyncio.gather``: the
+    point of batching is to stay under the endpoint's rate limit, and firing
+    every batch at once defeats that.
+    """
+    if not texts:
+        return []
+
+    settings = get_settings()
+    size = batch_size or settings.ingestion.embedding_batch_size
+    client = get_embeddings()
+    vectors: list[list[float]] = []
+
+    for index, batch in enumerate(_batched(texts, size), start=1):
+        result = await _with_retry(
+            lambda b=batch: client.aembed_documents(b),
+            attempts=attempts,
+            what=f"embedding batch {index}",
+        )
+        if len(result) != len(batch):
+            raise EmbeddingError(
+                f"Embedding returned {len(result)} vectors for {len(batch)} inputs"
+            )
+        vectors.extend(result)
+
+    expected = settings.llm.embedding_dimensions
+    if vectors and len(vectors[0]) != expected:
+        # A dimension mismatch here fails later as an opaque Search error, so
+        # catch it at the source.
+        raise EmbeddingError(
+            f"Embedding model returned {len(vectors[0])} dimensions but the index "
+            f"expects {expected}. Check LLM_EMBEDDING_MODEL and "
+            f"LLM_EMBEDDING_DIMENSIONS."
+        )
+
+    logger.info("Embedded %d texts in %d batch(es)", len(texts), len(_batched(texts, size)))
+    return vectors
+
+
+async def embed_query(text: str, *, attempts: int = 3) -> list[float]:
+    """Embed a single search query. Fewer retries: a user is waiting."""
+    client = get_embeddings()
+    return await _with_retry(
+        lambda: client.aembed_query(text), attempts=attempts, what="embedding query"
+    )
+
+
+async def warm_up() -> bool:
+    """Embed a trivial string to surface credential and deployment problems at
+    startup rather than on a user's first search."""
+    try:
+        await asyncio.wait_for(embed_query("warm up", attempts=1), timeout=15)
+        return True
+    except Exception as exc:
+        logger.warning("Embedding warm-up failed: %s: %s", type(exc).__name__, exc)
+        return False

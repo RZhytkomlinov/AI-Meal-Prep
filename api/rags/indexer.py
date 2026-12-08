@@ -1,124 +1,271 @@
 """
-Recipe ingestion: Blob is the source of truth, AI Search holds the chunks.
+Indexing: blob -> text -> recipes -> chunks -> metadata -> vectors -> index.
 
-Fixes over the first version:
+What was wrong before
+---------------------
 * Documents were written with a ``recipe_id`` field while the index declares
-  ``id`` as its key, so every upload was rejected. ``source_blob`` and
-  ``owner_display_name`` were never written at all, yet the retriever reads
-  them.
-* Clients were built at import time from module-level settings; they are
-  injected now.
-* Blob and Search calls are awaited through the async SDKs.
+  ``id`` as its key, so every upload was rejected outright.
+* ``source_blob`` and ``owner_display_name`` were never written, though the
+  retriever selected both.
+* Stale chunks were found by paging ``search("*")`` and comparing id prefixes
+  in Python, which silently missed everything past the first page, so
+  re-uploading a shorter file left orphaned chunks that kept matching.
+* The whole file was decoded as UTF-8 and split on character count.
 
-Still a stopgap: this reads whole files as UTF-8 text and splits on
-characters. PDF/DOCX parsing, recipe-aware chunking and LLM metadata
-extraction are the next phase; the upload path works end to end in the
-meantime.
+Re-indexing is idempotent: chunks are keyed off ``document_id`` and the old
+ones are deleted by a server-side ``source_blob`` filter first, so the same
+file ingested twice leaves the index in the same state.
 """
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
 
 from azure.search.documents.aio import SearchClient
 from azure.storage.blob.aio import ContainerClient
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from config.logger import logger
-from rags.embeddings import get_embeddings
+from config.settings import Settings
+from rags.chunking import chunk_file
+from rags.embeddings import embed_documents
+from rags.extraction import RecipeMetadata, extract_metadata
+from rags.parsers import ParseError, UnsupportedFileType, parse
 
-VISIBILITY_VALUES = ("private", "org", "public")
+# Search rejects a batch over 1000 documents; vectors make them large, so the
+# batch is smaller than the hard cap.
+UPLOAD_BATCH_SIZE = 100
 
-_splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=100)
+# Document keys may contain only letters, digits, '_', '-' and '='.
+_UNSAFE_KEY_CHARS = re.compile(r"[^A-Za-z0-9_\-=]")
+
+
+class EmptyDocument(ValueError):
+    """Parsed successfully but yielded nothing worth indexing."""
+
+
+@dataclass(slots=True)
+class IndexResult:
+    document_id: str
+    chunk_count: int
+    recipe_count: int
+    replaced_chunks: int
+    title: str | None
+    titles: list[str] = field(default_factory=list)
 
 
 def safe_blob_name(filename: str) -> str:
-    """Search document keys allow only letters, digits, ``_``, ``-`` and ``=``.
+    """Strip path components and anything a blob path or document key rejects.
 
-    Also drops any path components a client might send, so an upload named
-    ``../../etc/passwd`` cannot escape the user's blob prefix.
+    Path stripping matters: an upload named ``../../etc/passwd`` must not
+    escape the user's blob prefix.
     """
     name = filename.replace("\\", "/").rsplit("/", 1)[-1]
-    cleaned = re.sub(r"[^A-Za-z0-9_\-=.]", "_", name)
+    name = name.lstrip(".") or "upload"
+    cleaned = re.sub(r"[^A-Za-z0-9_\-=. ]", "_", name).strip()
     return cleaned or "upload"
 
 
+def chunk_key(document_id: str, index: int) -> str:
+    return f"{_UNSAFE_KEY_CHARS.sub('_', document_id)}_{index}"
+
+
 class RecipeIndexer:
-    def __init__(self, search: SearchClient, container: ContainerClient) -> None:
+    def __init__(
+        self, search: SearchClient, container: ContainerClient, settings: Settings
+    ) -> None:
         self.search = search
         self.container = container
+        self.settings = settings
 
-    async def _delete_existing_chunks(self, blob_path: str) -> int:
-        """Remove chunks from a previous version of this file.
+    # --- blob ---------------------------------------------------------------
 
-        Filters on ``source_blob``, which is filterable, so the match happens
-        server-side. The old code paged through ``search("*")`` and compared
-        id prefixes client-side, which silently missed anything past the
-        first page of results.
+    async def upload_blob(self, blob_path: str, content: bytes, content_type: str | None) -> None:
+        from azure.storage.blob import ContentSettings
+
+        await self.container.upload_blob(
+            name=blob_path,
+            data=content,
+            overwrite=True,
+            content_settings=ContentSettings(
+                content_type=content_type or "application/octet-stream"
+            ),
+        )
+
+    async def download_blob(self, blob_path: str) -> bytes:
+        stream = await self.container.download_blob(blob_path)
+        return await stream.readall()
+
+    async def delete_blob(self, blob_path: str) -> None:
+        from azure.core.exceptions import ResourceNotFoundError
+
+        try:
+            await self.container.delete_blob(blob_path)
+        except ResourceNotFoundError:
+            logger.info("Blob %s already gone", blob_path)
+
+    # --- index --------------------------------------------------------------
+
+    async def delete_chunks_by_blob(self, blob_path: str) -> int:
+        """Remove every chunk belonging to one source file.
+
+        Filters server-side on ``source_blob``, which the index declares
+        filterable precisely so this does not need a client-side scan.
         """
+        escaped = blob_path.replace("'", "''")
         results = await self.search.search(
             search_text="*",
-            filter=f"source_blob eq '{blob_path}'",
+            filter=f"source_blob eq '{escaped}'",
             select=["id"],
             top=1000,
         )
-        stale = [{"id": doc["id"]} async for doc in results]
-        if stale:
-            await self.search.delete_documents(documents=stale)
+        stale = [{"id": document["id"]} async for document in results]
+        if not stale:
+            return 0
+
+        for start in range(0, len(stale), UPLOAD_BATCH_SIZE):
+            await self.search.delete_documents(documents=stale[start : start + UPLOAD_BATCH_SIZE])
+        logger.info("Deleted %d stale chunk(s) for %s", len(stale), blob_path)
         return len(stale)
 
-    async def ingest(
+    async def delete_chunks_by_document(self, document_id: str) -> int:
+        escaped = document_id.replace("'", "''")
+        results = await self.search.search(
+            search_text="*",
+            filter=f"document_id eq '{escaped}'",
+            select=["id"],
+            top=1000,
+        )
+        stale = [{"id": document["id"]} async for document in results]
+        if not stale:
+            return 0
+        for start in range(0, len(stale), UPLOAD_BATCH_SIZE):
+            await self.search.delete_documents(documents=stale[start : start + UPLOAD_BATCH_SIZE])
+        return len(stale)
+
+    # --- the pipeline -------------------------------------------------------
+
+    async def index_document(
         self,
         *,
+        document_id: str,
         user_id: str,
         display_name: str | None,
         filename: str,
-        content: bytes,
-        visibility: str = "private",
-    ) -> dict[str, Any]:
-        if visibility not in VISIBILITY_VALUES:
-            raise ValueError(f"visibility must be one of {VISIBILITY_VALUES}")
+        source_blob: str,
+        visibility: str,
+        content: bytes | None = None,
+    ) -> IndexResult:
+        """Parse, chunk, tag, embed and index one uploaded file.
 
-        safe_name = safe_blob_name(filename)
-        blob_path = f"{user_id}/{safe_name}"
+        Raises ``UnsupportedFileType``, ``ParseError`` or ``EmptyDocument`` for
+        problems that are the file's fault and should be reported to the user
+        rather than retried.
+        """
+        if content is None:
+            content = await self.download_blob(source_blob)
 
-        await self.container.upload_blob(name=blob_path, data=content, overwrite=True)
-        removed = await self._delete_existing_chunks(blob_path)
+        parsed = parse(filename, content)
 
-        text = content.decode("utf-8", errors="ignore")
-        chunks = _splitter.split_text(text)
-        if not chunks:
-            logger.warning("No text extracted from %s", blob_path)
-            return {"status": "stored_no_text", "chunks": 0, "blob_path": blob_path}
+        fallback_title = safe_blob_name(filename).rsplit(".", 1)[0].replace("_", " ").strip()
+        recipes = chunk_file(
+            parsed.text,
+            fallback_title=parsed.metadata_title or fallback_title or "Untitled recipe",
+            chunk_size=self.settings.ingestion.chunk_size,
+            chunk_overlap=self.settings.ingestion.chunk_overlap,
+        )
+        if not recipes:
+            raise EmptyDocument("No recipe content found in the file")
 
-        vectors = await get_embeddings().aembed_documents(chunks)
         now = datetime.now(UTC).isoformat()
+        documents: list[dict] = []
+        titles: list[str] = []
+        chunk_counter = 0
 
-        documents = [
-            {
-                "id": f"{user_id}_{safe_name}_{i}".replace(".", "_"),
-                "owner_user_id": str(user_id),
-                "owner_display_name": display_name or "",
-                "visibility": visibility,
-                "source_blob": blob_path,
-                "chunk_index": i,
-                "content": chunk,
-                "content_vector": vector,
-                "created_at": now,
-            }
-            # strict=True: a length mismatch means the embedding call dropped a
-            # chunk, which must fail loudly rather than index a short document.
-            for i, (chunk, vector) in enumerate(zip(chunks, vectors, strict=True))
-        ]
-        await self.search.upload_documents(documents=documents)
+        for recipe, chunks in recipes:
+            metadata: RecipeMetadata = await extract_metadata(recipe)
+            title = metadata.title or recipe.title
+            titles.append(title)
 
-        logger.info("Indexed %s: %d chunks (%d stale removed)", blob_path, len(documents), removed)
-        return {
-            "status": "indexed",
-            "chunks": len(documents),
-            "replaced_chunks": removed,
-            "blob_path": blob_path,
-            "visibility": visibility,
-        }
+            for chunk in chunks:
+                documents.append(
+                    {
+                        "id": chunk_key(document_id, chunk_counter),
+                        "document_id": document_id,
+                        "chunk_index": chunk_counter,
+                        "owner_user_id": str(user_id),
+                        "visibility": visibility,
+                        "owner_display_name": display_name or "",
+                        "source_blob": source_blob,
+                        "filename": filename,
+                        "section": chunk.section,
+                        "title": title,
+                        "content": chunk.text,
+                        # Stored on every chunk, not just the ingredient one, so
+                        # an allergen filter excludes the whole recipe rather
+                        # than letting its method text through.
+                        "ingredients": recipe.ingredients[:200],
+                        "allergens": metadata.suspected_allergens,
+                        "diet_tags": metadata.diet_tags,
+                        "meal_types": metadata.meal_types,
+                        "cuisine": metadata.cuisine,
+                        "prep_minutes": metadata.prep_minutes,
+                        "calories_per_serving": metadata.calories_per_serving,
+                        "servings": metadata.servings,
+                        "created_at": now,
+                    }
+                )
+                chunk_counter += 1
+
+        vectors = await embed_documents([document["content"] for document in documents])
+        for document, vector in zip(documents, vectors, strict=True):
+            document["content_vector"] = vector
+
+        # Old chunks go only after the new ones are built and embedded: if
+        # anything above raises, the previous version of the document is still
+        # searchable rather than having been deleted for nothing.
+        replaced = await self.delete_chunks_by_blob(source_blob)
+
+        for start in range(0, len(documents), UPLOAD_BATCH_SIZE):
+            batch = documents[start : start + UPLOAD_BATCH_SIZE]
+            results = await self.search.upload_documents(documents=batch)
+            failed = [r for r in results if not r.succeeded]
+            if failed:
+                raise RuntimeError(
+                    f"{len(failed)} of {len(batch)} chunks rejected by the index; "
+                    f"first error: {failed[0].error_message}"
+                )
+
+        logger.info(
+            "Indexed document %s: %d recipe(s), %d chunk(s), %d replaced",
+            document_id,
+            len(recipes),
+            len(documents),
+            replaced,
+        )
+        return IndexResult(
+            document_id=document_id,
+            chunk_count=len(documents),
+            recipe_count=len(recipes),
+            replaced_chunks=replaced,
+            title=titles[0] if titles else None,
+            titles=titles,
+        )
+
+    async def purge_document(self, document_id: str, source_blob: str) -> int:
+        """Remove a document's chunks and its blob."""
+        removed = await self.delete_chunks_by_document(document_id)
+        await self.delete_blob(source_blob)
+        return removed
+
+
+__all__ = [
+    "EmptyDocument",
+    "IndexResult",
+    "ParseError",
+    "RecipeIndexer",
+    "UnsupportedFileType",
+    "chunk_key",
+    "safe_blob_name",
+]

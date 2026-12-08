@@ -55,7 +55,8 @@ def _clear_settings_cache():
 
 @pytest.fixture
 def settings() -> Settings:
-    return get_settings()
+    """A fresh Settings with no .env behind it, safe for monkeypatching."""
+    return Settings(_env_file=None)
 
 
 @pytest.fixture

@@ -1,73 +1,263 @@
-"""Recipe upload and search over Azure AI Search."""
+"""
+Recipe upload, status, deletion and search.
+
+Upload returns 202 with a status row rather than 201 with a result: indexing
+happens in a worker, so the file is accepted here and becomes searchable a few
+seconds later. The client polls ``GET /recipes/{id}``.
+"""
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 
 from config.logger import logger
+from cruds.recipe_document import RecipeDocumentCRUD
 from dependencies.auth_deps import get_current_user
-from dependencies.service_deps import get_recipe_indexer, get_recipe_retriever
+from dependencies.recipe_deps import (
+    get_recipe_document_crud,
+    get_recipe_retriever,
+    get_recipe_service,
+)
 from models.user import User
-from rags.indexer import RecipeIndexer
-from rags.retriever import RecipeRetriever
+from rags.parsers import ParseError, UnsupportedFileType
+from rags.retriever import RecipeRetriever, SearchOutcome
+from schemas.recipe import (
+    FacetValue,
+    RecipeCitation,
+    RecipeDocumentOut,
+    RecipeSearchHit,
+    RecipeSearchRequest,
+    RecipeSearchResponse,
+    UploadAccepted,
+    VisibilityLiteral,
+)
+from services.recipe_service import RecipeService, UploadTooLarge
 
 router = APIRouter(prefix="/recipes", tags=["recipes"])
 
-# Uploads are user-supplied text files; cap the size so one request cannot
-# exhaust memory or the embedding budget.
-MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+
+def _to_response(query: str, outcome: SearchOutcome) -> RecipeSearchResponse:
+    return RecipeSearchResponse(
+        query=query,
+        count=len(outcome.hits),
+        total_chunks_matched=outcome.total,
+        used_semantic_ranker=outcome.used_semantic,
+        results=[
+            RecipeSearchHit(
+                document_id=hit.document_id,
+                title=hit.title,
+                content=hit.content,
+                section=hit.section,
+                score=hit.score,
+                reranker_score=hit.reranker_score,
+                cuisine=hit.cuisine,
+                diet_tags=hit.diet_tags,
+                allergens=hit.allergens,
+                prep_minutes=hit.prep_minutes,
+                servings=hit.servings,
+                citation=RecipeCitation(
+                    document_id=hit.document_id,
+                    title=hit.title,
+                    filename=hit.filename,
+                    owner_display_name=hit.owner_display_name,
+                ),
+            )
+            for hit in outcome.hits
+        ],
+        facets={
+            name: [
+                FacetValue(value=entry.get("value"), count=entry.get("count", 0))
+                for entry in entries
+            ]
+            for name, entries in (outcome.facets or {}).items()
+        },
+    )
 
 
-@router.post("/upload", status_code=status.HTTP_201_CREATED, summary="Upload a recipe file")
+@router.post(
+    "/upload",
+    response_model=UploadAccepted,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Upload a recipe file",
+    description=(
+        "Stores the file and queues it for indexing. Returns immediately; "
+        "parsing, metadata extraction and embedding happen in a worker. Poll "
+        "GET /recipes/{document_id} for status."
+    ),
+)
 async def upload_recipe(
     file: Annotated[UploadFile, File()],
-    visibility: Annotated[Literal["private", "org", "public"], Form()] = "private",
+    visibility: Annotated[VisibilityLiteral, Form()] = "private",
     user: User = Depends(get_current_user),
-    indexer: RecipeIndexer = Depends(get_recipe_indexer),
-) -> dict:
+    service: RecipeService = Depends(get_recipe_service),
+) -> UploadAccepted:
     content = await file.read()
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File exceeds {MAX_UPLOAD_BYTES // 1024 // 1024} MB",
-        )
-    if not content:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty file")
 
     try:
-        return await indexer.ingest(
-            user_id=str(user.id),
-            display_name=user.display_name,
+        document = await service.accept_upload(
+            user=user,
             filename=file.filename or "upload",
             content=content,
+            content_type=file.content_type,
             visibility=visibility,
         )
-    except Exception:
-        logger.exception("Ingestion failed for user %s", user.id)
+    except UploadTooLarge as exc:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not index the file"
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)
+        ) from exc
+    except UnsupportedFileType as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, detail=str(exc)
+        ) from exc
+    except ParseError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except Exception:
+        logger.exception("Upload failed for user %s", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not store the file"
         ) from None
 
+    return UploadAccepted(document=RecipeDocumentOut.model_validate(document))
 
-@router.get("/mine", summary="Search your own recipes")
-async def search_mine(
-    q: str,
-    top_k: int = 5,
+
+@router.get(
+    "",
+    response_model=list[RecipeDocumentOut],
+    summary="List your uploads",
+)
+async def list_recipes(
+    user: User = Depends(get_current_user),
+    crud: RecipeDocumentCRUD = Depends(get_recipe_document_crud),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+    document_status: str | None = Query(default=None, alias="status"),
+) -> list[RecipeDocumentOut]:
+    documents = await crud.list_for_user(user.id, skip=skip, limit=limit, status=document_status)
+    return [RecipeDocumentOut.model_validate(document) for document in documents]
+
+
+@router.get(
+    "/{document_id}",
+    response_model=RecipeDocumentOut,
+    summary="Upload status",
+)
+async def get_recipe(
+    document_id: str,
+    user: User = Depends(get_current_user),
+    crud: RecipeDocumentCRUD = Depends(get_recipe_document_crud),
+) -> RecipeDocumentOut:
+    # Scoped by user in the query, so a guessed id reveals nothing.
+    document = await crud.get_for_user(document_id, user.id)
+    if document is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    return RecipeDocumentOut.model_validate(document)
+
+
+@router.post(
+    "/{document_id}/retry",
+    response_model=RecipeDocumentOut,
+    summary="Retry a failed ingestion",
+)
+async def retry_recipe(
+    document_id: str,
+    user: User = Depends(get_current_user),
+    crud: RecipeDocumentCRUD = Depends(get_recipe_document_crud),
+    service: RecipeService = Depends(get_recipe_service),
+) -> RecipeDocumentOut:
+    document = await crud.get_for_user(document_id, user.id)
+    if document is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    if document.status == "processing":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already being processed")
+    return RecipeDocumentOut.model_validate(await service.requeue(document))
+
+
+@router.delete(
+    "/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a recipe and its chunks",
+)
+async def delete_recipe(
+    document_id: str,
+    user: User = Depends(get_current_user),
+    crud: RecipeDocumentCRUD = Depends(get_recipe_document_crud),
+    service: RecipeService = Depends(get_recipe_service),
+) -> None:
+    document = await crud.get_for_user(document_id, user.id)
+    if document is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    await service.delete(document)
+
+
+@router.post(
+    "/search",
+    response_model=RecipeSearchResponse,
+    summary="Search your recipes",
+    description=(
+        "Hybrid keyword + vector search over your own uploads, optionally "
+        "including public ones. Your recorded allergies are excluded by "
+        "default."
+    ),
+)
+async def search_recipes(
+    payload: RecipeSearchRequest,
     user: User = Depends(get_current_user),
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
-) -> dict:
-    hits = await retriever.user_recipes(str(user.id), q, top_k=min(top_k, 25))
-    return {"query": q, "count": len(hits), "results": hits}
+) -> RecipeSearchResponse:
+    exclude = list(payload.exclude_allergens)
+    if payload.apply_my_allergies:
+        # Added server-side from the database. A client cannot drop an allergy
+        # out of the filter by omitting it from the request.
+        exclude += user.allergy_labels
+
+    try:
+        outcome = await retriever.user_recipes(
+            str(user.id),
+            payload.query,
+            top_k=payload.top_k,
+            include_public=payload.include_public,
+            exclude_allergens=exclude,
+            cuisines=payload.cuisines,
+            diet_tags=payload.diet_tags,
+            meal_types=payload.meal_types,
+            sections=payload.sections,
+            max_prep_minutes=payload.max_prep_minutes,
+        )
+    except Exception:
+        logger.exception("Recipe search failed for user %s", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Search is unavailable"
+        ) from None
+
+    return _to_response(payload.query, outcome)
 
 
-@router.get("/public", summary="Browse public recipes")
-async def search_public(
-    q: str,
-    top_k: int = 10,
-    _user: User = Depends(get_current_user),
+@router.get(
+    "/public/search",
+    response_model=RecipeSearchResponse,
+    summary="Browse public recipes",
+)
+async def search_public_recipes(
+    q: str = Query(min_length=1, max_length=400),
+    top_k: int = Query(default=10, ge=1, le=25),
+    include_facets: bool = Query(default=False),
+    apply_my_allergies: bool = Query(default=True),
+    user: User = Depends(get_current_user),
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
-) -> dict:
-    hits = await retriever.public_recipes(q, top_k=min(top_k, 25))
-    return {"query": q, "count": len(hits), "results": hits}
+) -> RecipeSearchResponse:
+    try:
+        outcome = await retriever.public_recipes(
+            q,
+            top_k=top_k,
+            include_facets=include_facets,
+            exclude_allergens=user.allergy_labels if apply_my_allergies else [],
+        )
+    except Exception:
+        logger.exception("Public recipe search failed")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Search is unavailable"
+        ) from None
+
+    return _to_response(q, outcome)

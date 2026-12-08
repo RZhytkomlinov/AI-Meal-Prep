@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from cruds.base import CRUDBase
+from models.recipe_document import IngestionStatus, RecipeDocument
+
+
+class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(RecipeDocument, session)
+
+    async def get_for_user(self, document_id: str, user_id: int) -> RecipeDocument | None:
+        """Always scoped by user.
+
+        Fetching by id alone and checking ownership afterwards is how one
+        endpoint ends up leaking another user's document; the ownership check
+        belongs in the query.
+        """
+        result = await self.session.execute(
+            select(RecipeDocument).where(
+                RecipeDocument.id == document_id, RecipeDocument.user_id == user_id
+            )
+        )
+        return result.scalars().first()
+
+    async def get_by_id(self, document_id: str) -> RecipeDocument | None:
+        """Unscoped lookup, for the worker - which acts on behalf of no user."""
+        return await self.session.get(RecipeDocument, document_id)
+
+    async def list_for_user(
+        self, user_id: int, *, skip: int = 0, limit: int = 50, status: str | None = None
+    ) -> list[RecipeDocument]:
+        stmt = select(RecipeDocument).where(RecipeDocument.user_id == user_id)
+        if status:
+            stmt = stmt.where(RecipeDocument.status == status)
+        stmt = stmt.order_by(RecipeDocument.created_at.desc()).offset(skip).limit(limit)
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
+    async def find_by_blob(self, source_blob: str) -> RecipeDocument | None:
+        """Re-uploading the same filename should update one row, not add
+        another - otherwise a user's list fills with duplicates."""
+        result = await self.session.execute(
+            select(RecipeDocument).where(RecipeDocument.source_blob == source_blob).limit(1)
+        )
+        return result.scalars().first()
+
+    async def mark_processing(self, document_id: str) -> None:
+        await self.session.execute(
+            update(RecipeDocument)
+            .where(RecipeDocument.id == document_id)
+            .values(
+                status=IngestionStatus.PROCESSING.value,
+                attempts=RecipeDocument.attempts + 1,
+                error=None,
+            )
+        )
+        await self.session.commit()
+
+    async def mark_indexed(
+        self, document_id: str, *, chunk_count: int, recipe_count: int, title: str | None
+    ) -> None:
+        await self.session.execute(
+            update(RecipeDocument)
+            .where(RecipeDocument.id == document_id)
+            .values(
+                status=IngestionStatus.INDEXED.value,
+                chunk_count=chunk_count,
+                recipe_count=recipe_count,
+                title=title,
+                error=None,
+                indexed_at=datetime.now(UTC).replace(tzinfo=None),
+            )
+        )
+        await self.session.commit()
+
+    async def mark_failed(self, document_id: str, error: str) -> None:
+        await self.session.execute(
+            update(RecipeDocument)
+            .where(RecipeDocument.id == document_id)
+            # Truncated generously: this is the only record of why it failed.
+            .values(status=IngestionStatus.FAILED.value, error=error[:4000])
+        )
+        await self.session.commit()
+
+    async def mark_empty(self, document_id: str, reason: str) -> None:
+        await self.session.execute(
+            update(RecipeDocument)
+            .where(RecipeDocument.id == document_id)
+            .values(status=IngestionStatus.EMPTY.value, error=reason[:4000], chunk_count=0)
+        )
+        await self.session.commit()

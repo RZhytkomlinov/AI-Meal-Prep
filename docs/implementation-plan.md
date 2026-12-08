@@ -23,19 +23,45 @@ Phase 0 is complete; everything below it is the queue.
 - Dockerfile (with the ODBC driver), docker-compose with SQL Server, Azurite
   and the Cosmos emulator, `CLAUDE.md`, `docs/azure-resources.md`, first ADR.
 
-## Phase 1 - Retrieval done properly (~1.5 weeks)
+## Phase 1 - Retrieval done properly (done)
 
-- Index schema: `source_blob` filterable, `tenant_id`, `visibility`, `title`,
-  `cuisine`, `allergens` collection, `diet_tags`, `chunk_index`, `parent_id`.
-- Ingestion pipeline: upload → Blob → queue → worker. Parse PDF/DOCX
-  (Document Intelligence layout, or pypdf), recipe-aware chunking, LLM
-  structured extraction of metadata at index time.
-- Batched embeddings with retry/backoff; re-indexing a file is idempotent.
-- Retrieval: hybrid + semantic ranker, security-trimmed filters, facets,
-  exposed as a `search_recipes` tool that returns citations.
-- Endpoints: upload, list, delete (blob + chunks), search.
-- A 30-50 question evaluation set; record recall@k and MRR before and after
-  the semantic ranker in the README.
+- Index schema rewritten: `id` as the key (documents were being written with
+  `recipe_id`, so every upload was rejected), `source_blob` and `document_id`
+  filterable for server-side stale-chunk deletion, plus `title`, `cuisine`,
+  `allergens`, `diet_tags`, `meal_types`, `section`, `chunk_index`,
+  `prep_minutes`, a semantic configuration and a scoring profile that boosts
+  title matches and recent uploads.
+- Parsing per format (`rags/parsers.py`): PDF via pypdf, DOCX via python-docx
+  including table cells, HTML, markdown and text, chosen by magic bytes rather
+  than the client's declared type. The previous code decoded every file as
+  UTF-8, so a PDF became binary noise that was then embedded. Scanned PDFs are
+  reported as needing OCR instead of indexed empty. Azure AI Document
+  Intelligence is the documented upgrade path.
+- Recipe-aware chunking (`rags/chunking.py`): a file splits into recipes, each
+  recipe into title/ingredients/method/notes, the ingredient list is kept whole
+  and every chunk is prefixed with the recipe title.
+- Allergen taxonomy (`rags/allergens.py`): word-boundary matching with negative
+  terms and "free-from" handling. Shared with the Phase 2 guard node.
+- Metadata extraction (`rags/extraction.py`): deterministic allergens unioned
+  with LLM-inferred cuisine, diet tags and meal types, with invented facet
+  values discarded and a model failure degrading to the deterministic tags.
+- Async ingestion: Blob -> Storage Queue -> worker, with a `recipe_document`
+  row for status. Permanent failures (unsupported type, scanned PDF) are not
+  retried; transient ones are, up to `INGEST_MAX_ATTEMPTS`. An in-process
+  queue backend exists for local development.
+- Batched embeddings with exponential backoff and jitter, and a dimension
+  check that fails with a readable message rather than an opaque Search error.
+- Retrieval: hybrid plus optional semantic reranking with automatic fallback,
+  security-trimmed filters, facets, allergen exclusion, and collapsing to one
+  hit per recipe with citations.
+- Endpoints: upload (202), list, status, retry, delete (chunks + blob + row),
+  search with filters and facets, public browse.
+- `search_recipes` exposed as a LangChain tool bound to one user, so the model
+  chooses the query but never the identity or the allergen filter. Wiring it
+  into the graph is Phase 2.
+- Evaluation harness: 23-recipe committed corpus, 40 gold questions, 10
+  allergen-filter cases, and hit@1/recall@k/MRR/nDCG@k across keyword, vector,
+  hybrid and semantic modes. Exits non-zero on an allergen leak.
 
 ## Phase 2 - Agent correctness (~2 weeks)
 

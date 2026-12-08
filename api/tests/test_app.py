@@ -44,8 +44,12 @@ def test_readiness_reports_unconfigured_services(client):
         ("PUT", "/users/me/allergies"),
         ("PUT", "/users/me/preferences"),
         ("POST", "/recipes/upload"),
-        ("GET", "/recipes/mine"),
-        ("GET", "/recipes/public"),
+        ("GET", "/recipes"),
+        ("GET", "/recipes/some-id"),
+        ("POST", "/recipes/some-id/retry"),
+        ("DELETE", "/recipes/some-id"),
+        ("POST", "/recipes/search"),
+        ("GET", "/recipes/public/search"),
         ("POST", "/agent/run"),
         ("POST", "/agent/resume"),
     ],
@@ -73,6 +77,7 @@ def test_openapi_schema_builds(client):
     paths = response.json()["paths"]
     assert "/agent/run" in paths
     assert "/recipes/upload" in paths
+    assert "/recipes/search" in paths
 
 
 def test_cors_allows_the_vite_dev_server(client):

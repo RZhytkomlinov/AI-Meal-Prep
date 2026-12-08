@@ -9,6 +9,7 @@ from models.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
     from models.allergy import Allergy
+    from models.recipe_document import RecipeDocument
     from models.user_favorite_recipes import UserFavoriteRecipes
     from models.user_preference import UserPreference
 
@@ -45,6 +46,12 @@ class User(Base, TimestampMixin):
     )
     favorite_recipes: Mapped[list[UserFavoriteRecipes]] = relationship(
         back_populates="user", cascade="all, delete-orphan", lazy="selectin"
+    )
+    # Uploads get their own endpoint and can run to hundreds, so this one is
+    # not eager: loading it on every authentication would be waste. lazy="raise"
+    # turns an accidental lazy load into a loud error instead of a silent query.
+    recipe_documents: Mapped[list[RecipeDocument]] = relationship(
+        back_populates="user", cascade="all, delete-orphan", lazy="raise"
     )
 
     @property
