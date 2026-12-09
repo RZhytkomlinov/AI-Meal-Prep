@@ -1,35 +1,66 @@
 """
-Standalone MCP server exposing nutrition lookups. Run separately from the
-main API: `python -m mcp_servers.nutrition_server.main` (port 8001).
-Deliberately a single file - it's a small, focused tool server, not the
-flagship app, so keeping it minimal is appropriate rather than a smell.
+Nutrition lookups as an MCP server.
+
+Run separately from the API: ``python -m mcp_servers.nutrition_server.main``
+(port 8001). Deliberately one file - a small, focused tool server.
+
+The API key is read from settings rather than hardcoded. It used to be a
+literal ``REPLACE_ME``, so the server could not work until someone edited the
+source, and the placeholder sat in version control looking like a secret.
 """
+
+from __future__ import annotations
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from config.logger import get_logger
+from config.settings import get_settings
+
+logger = get_logger("mcp.nutrition")
+
 mcp = FastMCP("nutrition-server", stateless_http=True)
 
-USDA_API_KEY = "REPLACE_ME"
 USDA_SEARCH_URL = "https://api.nal.usda.gov/fdc/v1/foods/search"
+REQUEST_TIMEOUT = 10.0
 
 
 @mcp.tool()
 async def nutrition_lookup(food_name: str) -> dict:
     """Look up calories and macros (protein/carbs/fat) for a food item by name."""
-    async with httpx.AsyncClient() as client:
-        resp = await client.get(
-            USDA_SEARCH_URL,
-            params={"query": food_name, "pageSize": 1, "api_key": USDA_API_KEY},
-        )
-        resp.raise_for_status()
-        data = resp.json()
+    settings = get_settings()
 
-    if not data.get("foods"):
+    try:
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+            response = await client.get(
+                USDA_SEARCH_URL,
+                params={
+                    "query": food_name,
+                    "pageSize": 1,
+                    "api_key": settings.third_party.usda_api_key,
+                },
+            )
+            response.raise_for_status()
+            data = response.json()
+    except httpx.HTTPStatusError as exc:
+        # A tool must not raise into the agent loop: the model should be told
+        # the lookup failed and carry on without it.
+        logger.warning("USDA lookup failed for %r: HTTP %s", food_name, exc.response.status_code)
+        return {"food_name": food_name, "found": False, "error": "lookup unavailable"}
+    except Exception:
+        logger.exception("USDA lookup failed for %r", food_name)
+        return {"food_name": food_name, "found": False, "error": "lookup unavailable"}
+
+    foods = data.get("foods") or []
+    if not foods:
         return {"food_name": food_name, "found": False}
 
-    food = data["foods"][0]
-    nutrients = {n["nutrientName"]: n["value"] for n in food.get("foodNutrients", [])}
+    food = foods[0]
+    nutrients = {
+        nutrient["nutrientName"]: nutrient["value"]
+        for nutrient in food.get("foodNutrients", [])
+        if "nutrientName" in nutrient and "value" in nutrient
+    }
     return {
         "food_name": food.get("description", food_name),
         "found": True,

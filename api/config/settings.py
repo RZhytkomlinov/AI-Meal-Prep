@@ -200,6 +200,16 @@ class FoundrySettings(BaseSettings):
     enable_tracing: bool = False
 
 
+class ThirdPartySettings(BaseSettings):
+    """Keys for services outside Azure, used by the MCP tool servers."""
+
+    model_config = SettingsConfigDict(**_COMMON)
+
+    # api.nal.usda.gov. "DEMO_KEY" works for a handful of requests a day,
+    # which is enough to see the tool working before signing up.
+    usda_api_key: str = "DEMO_KEY"
+
+
 class MCPSettings(BaseSettings):
     """URLs of the MCP tool servers this API connects to as a client."""
 
@@ -230,6 +240,7 @@ class Settings(BaseSettings):
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     foundry: FoundrySettings = Field(default_factory=FoundrySettings)
     mcp: MCPSettings = Field(default_factory=MCPSettings)
+    third_party: ThirdPartySettings = Field(default_factory=ThirdPartySettings)
 
     @property
     def is_local(self) -> bool:
