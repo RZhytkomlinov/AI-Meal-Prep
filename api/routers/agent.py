@@ -1,94 +1,284 @@
 """
 Meal-planning agent endpoints.
 
-Fixes over the first version, which could not import at all: it pulled
-``get_current_user`` from ``dependencies.auth`` and ``get_cosmos_db`` from
-``dependencies.db`` (neither module exists), then treated the ORM user as a
-dict (``user["allergies"]``). It also handed a Pydantic model straight to
-``Command(resume=...)`` while the node calls ``.get()`` on it.
+``/agent/run`` and ``/agent/resume`` answer with one JSON document.
+``/agent/stream`` runs the same graph over Server-Sent Events, so the UI can
+show which node is working and stream tokens instead of waiting out a
+multi-step run behind a spinner.
 
-The graph's own logic still has open issues (see the FIXMEs in
-``agent/nodes``); this layer is correct and the behaviour behind it is the
-next phase's work.
+Two invariants this layer enforces, neither of which it can delegate to the
+graph:
+
+* **Hard constraints come from the database.** Allergies are read from SQL
+  inside the handler and written into the initial state. A client cannot talk
+  the planner out of an allergy by omitting it from the request body.
+* **A blocked run returns no plan.** When the guard fails closed the response
+  carries a reason and no ``week_plan``, so a client that ignores the status
+  field still cannot render an unsafe plan.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
-from langgraph.types import Command
+import json
+from collections.abc import AsyncIterator
+from typing import Any
 
-from agent.graph import graph
+from fastapi import APIRouter, Depends, HTTPException, status
+from langgraph.types import Command
+from sse_starlette.sse import EventSourceResponse
+
 from config.logger import logger
 from dependencies.auth_deps import get_current_user
+from dependencies.db_deps import get_agent_store, get_graph
+from dependencies.recipe_deps import get_recipe_retriever
 from dependencies.service_deps import get_agent_context_repo
 from models.user import User
-from schemas.agent import ResumeRequest, RunRequest
+from rags.retriever import RecipeRetriever
+from schemas.agent import PendingReview, ResumeRequest, RunRequest, RunResponse
 from services.cosmos_service import AgentContextRepository
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
+# Node names worth telling a client about, in the order they normally occur.
+PROGRESS_LABELS = {
+    "classify_intent": "Understanding the request",
+    "clarify": "Asking a question",
+    "generate_plan": "Building the week",
+    "swap_meal": "Swapping the meal",
+    "evaluate_plan": "Checking against your allergies",
+    "blocked": "Could not produce a safe plan",
+    "extract_ingredients": "Working out what to buy",
+    "build_grocery_list": "Pricing the shopping list",
+    "review_grocery_list": "Waiting for your approval",
+    "finalize": "Done",
+}
+
 
 def _thread_id(user: User, session_id: str) -> str:
-    """Checkpoint key. The user id is included so one user can never resume
-    another user's paused run by guessing a session id."""
+    """Checkpoint key, namespaced by user.
+
+    The user id is part of the key so one user cannot resume another's paused
+    run by guessing a session id.
+    """
     return f"{user.id}:{session_id}"
 
 
-def _interrupt_payload(result: dict) -> dict | None:
-    """A paused graph reports itself through ``__interrupt__``."""
-    interrupts = result.get("__interrupt__")
-    if not interrupts:
-        return None
-    return interrupts[0].value
+def _run_config(user: User, session_id: str, retriever: RecipeRetriever, store: Any) -> dict:
+    return {
+        "configurable": {
+            "thread_id": _thread_id(user, session_id),
+            "user_id": str(user.id),
+            # Passed through config rather than state: state is checkpointed,
+            # and a live search client is not serialisable.
+            "retriever": retriever,
+        },
+        # Each node is one model call at most; this bounds a runaway loop.
+        "recursion_limit": 25,
+    }
 
 
-@router.post("/run", summary="Start a planning run")
-async def run_agent(
-    payload: RunRequest,
-    user: User = Depends(get_current_user),
-    context_repo: AgentContextRepository = Depends(get_agent_context_repo),
+async def _initial_state(
+    user: User, payload: RunRequest, context_repo: AgentContextRepository, store: Any
 ) -> dict:
     context = await context_repo.load(str(user.id))
 
-    initial_state = {
+    memory: list[dict[str, Any]] = context.get("long_term_memory") or []
+    if store is not None:
+        from agent.persistence import recall
+
+        remembered = await recall(store, str(user.id))
+        memory = [*memory, *remembered]
+
+    return {
         "user_id": str(user.id),
         "request_text": payload.request_text,
-        # Hard constraints come from the database, never from the request body:
-        # a client must not be able to talk the planner out of an allergy.
+        # From the database, never the request body.
         "allergies": user.allergy_labels,
         "preferences": [
             {"key": p.key, "value": p.value, "weight": p.weight} for p in user.preferences
         ],
-        "pantry": context["pantry"],
-        "long_term_memory": context["long_term_memory"],
+        "pantry": context.get("pantry") or {"items": []},
+        "long_term_memory": memory,
+        "week_plan": (context.get("current_week_plan") or {}).get("plan") or {},
         "retries": 0,
+        "clarifications": 0,
+        "blocked": False,
     }
 
-    config = {"configurable": {"thread_id": _thread_id(user, payload.session_id)}}
-    result = await graph.ainvoke(initial_state, config=config)
 
+def _interrupt_payload(result: dict) -> dict | None:
+    interrupts = result.get("__interrupt__")
+    if not interrupts:
+        return None
+    value = interrupts[0].value
+    return value if isinstance(value, dict) else {"type": "unknown", "value": value}
+
+
+def _to_response(session_id: str, result: dict) -> RunResponse:
     pending = _interrupt_payload(result)
+    attempts = int(result.get("retries", 0) or 0)
+
     if pending is not None:
-        return {"status": "awaiting_review", "payload": pending}
+        kind = pending.get("type")
+        return RunResponse(
+            status=("awaiting_clarification" if kind == "clarification" else "awaiting_review"),
+            session_id=session_id,
+            pending=PendingReview(
+                type=str(kind or "unknown"),
+                grocery_list=pending.get("grocery_list"),
+                estimated_cost=pending.get("estimated_cost"),
+                question=pending.get("question"),
+            ),
+            attempts=attempts,
+        )
 
-    logger.info("Planning run complete for user %s", user.id)
-    return {"status": "complete", "result": result}
+    if result.get("blocked"):
+        # No plan in the payload, deliberately.
+        return RunResponse(
+            status="blocked",
+            session_id=session_id,
+            blocked_reason=str(result.get("blocked_reason") or "No safe plan could be produced."),
+            attempts=attempts,
+        )
+
+    return RunResponse(
+        status="complete",
+        session_id=session_id,
+        week_plan=result.get("week_plan") or None,
+        grocery_list=result.get("grocery_list") or None,
+        estimated_cost=result.get("estimated_cost"),
+        citations=list(result.get("citations") or []),
+        attempts=attempts,
+    )
 
 
-@router.post("/resume", summary="Resume a run awaiting review")
+async def _persist(user: User, result: dict, context_repo: AgentContextRepository) -> None:
+    """Save a completed run. A blocked run saves nothing."""
+    if result.get("blocked"):
+        return
+    try:
+        if plan := result.get("week_plan"):
+            await context_repo.save_week_plan(str(user.id), plan)
+        if grocery := result.get("grocery_list"):
+            await context_repo.save_grocery_list(str(user.id), grocery)
+    except Exception:
+        logger.exception("Could not persist the run for user %s", user.id)
+
+
+@router.post("/run", response_model=RunResponse, summary="Start a planning run")
+async def run_agent(
+    payload: RunRequest,
+    user: User = Depends(get_current_user),
+    context_repo: AgentContextRepository = Depends(get_agent_context_repo),
+    retriever: RecipeRetriever = Depends(get_recipe_retriever),
+    graph=Depends(get_graph),
+    store=Depends(get_agent_store),
+) -> RunResponse:
+    state = await _initial_state(user, payload, context_repo, store)
+    config = _run_config(user, payload.session_id, retriever, store)
+
+    try:
+        result = await graph.ainvoke(state, config=config)
+    except Exception:
+        logger.exception("Planning run failed for user %s", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="The planning run failed"
+        ) from None
+
+    await _persist(user, result, context_repo)
+    return _to_response(payload.session_id, result)
+
+
+@router.post("/resume", response_model=RunResponse, summary="Resume a suspended run")
 async def resume_agent(
     payload: ResumeRequest,
     user: User = Depends(get_current_user),
-) -> dict:
-    """Called once the user approves or edits the grocery list.
+    context_repo: AgentContextRepository = Depends(get_agent_context_repo),
+    retriever: RecipeRetriever = Depends(get_recipe_retriever),
+    graph=Depends(get_graph),
+    store=Depends(get_agent_store),
+) -> RunResponse:
+    """Continue after a grocery review or a clarifying question."""
+    try:
+        resume_value = payload.resume_value()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
 
-    ``model_dump()`` matters: the review node reads the decision with
-    ``.get()``, so passing the Pydantic model through would raise.
+    config = _run_config(user, payload.session_id, retriever, store)
+
+    try:
+        result = await graph.ainvoke(Command(resume=resume_value), config=config)
+    except Exception:
+        logger.exception("Resume failed for user %s", user.id)
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not resume the run"
+        ) from None
+
+    await _persist(user, result, context_repo)
+    return _to_response(payload.session_id, result)
+
+
+@router.post("/stream", summary="Start a planning run, streamed over SSE")
+async def stream_agent(
+    payload: RunRequest,
+    user: User = Depends(get_current_user),
+    context_repo: AgentContextRepository = Depends(get_agent_context_repo),
+    retriever: RecipeRetriever = Depends(get_recipe_retriever),
+    graph=Depends(get_graph),
+    store=Depends(get_agent_store),
+) -> EventSourceResponse:
+    """Server-Sent Events: node progress, then model tokens, then the result.
+
+    A full week takes several model calls and can run past a client's patience.
+    Streaming turns that into visible progress rather than a stalled request.
     """
-    config = {"configurable": {"thread_id": _thread_id(user, payload.session_id)}}
-    result = await graph.ainvoke(Command(resume=payload.decision.model_dump()), config=config)
+    state = await _initial_state(user, payload, context_repo, store)
+    config = _run_config(user, payload.session_id, retriever, store)
 
-    pending = _interrupt_payload(result)
-    if pending is not None:
-        return {"status": "awaiting_review", "payload": pending}
-    return {"status": "complete", "result": result}
+    async def events() -> AsyncIterator[dict]:
+        final: dict[str, Any] = {}
+        try:
+            async for mode, chunk in graph.astream(
+                state, config=config, stream_mode=["updates", "messages"]
+            ):
+                if mode == "updates" and isinstance(chunk, dict):
+                    for node, update in chunk.items():
+                        if isinstance(update, dict):
+                            final.update(update)
+                        yield {
+                            "event": "progress",
+                            "data": json.dumps(
+                                {
+                                    "node": node,
+                                    "label": PROGRESS_LABELS.get(node, node),
+                                }
+                            ),
+                        }
+                elif mode == "messages":
+                    # (message_chunk, metadata)
+                    message = chunk[0] if isinstance(chunk, tuple) else chunk
+                    text = getattr(message, "content", "")
+                    if isinstance(text, str) and text:
+                        yield {"event": "token", "data": json.dumps({"text": text})}
+        except Exception:
+            logger.exception("Streamed run failed for user %s", user.id)
+            yield {
+                "event": "error",
+                "data": json.dumps({"detail": "The planning run failed"}),
+            }
+            return
+
+        snapshot = await graph.aget_state(config)
+        result = dict(snapshot.values or final)
+        if snapshot.interrupts:
+            result["__interrupt__"] = list(snapshot.interrupts)
+
+        await _persist(user, result, context_repo)
+        yield {
+            "event": "result",
+            "data": _to_response(payload.session_id, result).model_dump_json(),
+        }
+
+    return EventSourceResponse(events())

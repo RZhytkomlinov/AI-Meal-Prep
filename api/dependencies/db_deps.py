@@ -36,3 +36,19 @@ async def get_db_session(request: Request) -> AsyncGenerator[AsyncSession, None]
     """Yield a session per request, committed/rolled back by the caller."""
     async with get_database(request).session() as session:
         yield session
+
+
+def get_graph(request: Request):
+    """The compiled agent graph from the application lifespan."""
+    graph = getattr(request.app.state, "graph", None)
+    if graph is None:
+        raise RuntimeError(
+            "Agent graph not initialised; check the application lifespan and "
+            "the logs for a compilation failure"
+        )
+    return graph
+
+
+def get_agent_store(request: Request):
+    """The long-term memory store, or None if unavailable."""
+    return getattr(request.app.state, "agent_store", None)

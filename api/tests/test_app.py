@@ -52,6 +52,7 @@ def test_readiness_reports_unconfigured_services(client):
         ("GET", "/recipes/public/search"),
         ("POST", "/agent/run"),
         ("POST", "/agent/resume"),
+        ("POST", "/agent/stream"),
     ],
 )
 def test_expected_routes_are_mounted(client, method, path):

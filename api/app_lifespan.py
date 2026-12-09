@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 
 from fastapi import FastAPI
 
@@ -38,6 +38,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.azure_clients = None
     app.state.ingestion_queue = None
     app.state.ingestion_worker_task = None
+    app.state.graph = None
+    app.state.agent_store = None
 
     logger.info("Starting API (app_env=%s)", settings.app_env)
 
@@ -79,6 +81,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.ingestion_worker_task = asyncio.create_task(worker.run())
         logger.info("In-process ingestion worker started")
 
+    # The graph is compiled once with durable persistence. It used to be
+    # compiled at import time with a module-level in-memory saver, which meant
+    # a paused grocery review could not survive a restart - and that the
+    # import itself needed model credentials.
+    exit_stack = AsyncExitStack()
+    await exit_stack.__aenter__()
+    app.state.persistence_stack = exit_stack
+    try:
+        from agent.graph import build_graph
+        from agent.persistence import create_persistence
+
+        persistence = await create_persistence(settings, exit_stack)
+        app.state.agent_store = persistence.store
+        app.state.graph = build_graph(
+            checkpointer=persistence.checkpointer, store=persistence.store
+        )
+        logger.info("Agent graph compiled with %s", persistence.describe())
+    except Exception:
+        logger.exception("Could not compile the agent graph; /agent routes will fail")
+
     try:
         yield
     finally:
@@ -94,6 +116,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await asyncio.wait_for(task, timeout=10)
             if not task.done():
                 task.cancel()
+
+        await exit_stack.aclose()
 
         if app.state.ingestion_queue is not None:
             await app.state.ingestion_queue.aclose()

@@ -104,22 +104,42 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - Semantic reranking needs the Basic tier or higher. It is off by default and
   the retriever falls back automatically if the service refuses it.
 
+## Agent notes
+
+- **The guard fails closed.** `route_after_evaluation` has exactly four
+  outcomes: `pass`, `retry_generate`, `retry_swap`, `blocked`. There is no
+  path from a rejected plan to a returned plan. If you add an outcome, add it
+  to `test_there_is_no_path_from_the_guard_straight_to_a_grocery_list` too.
+- **`blocked_node` clears the plan.** A client that ignores the status field
+  must not be able to render an unsafe plan, so the payload carries a reason
+  and no `week_plan`.
+- **Hard constraints are read in the router, from SQL.** Never take allergies
+  from a request body; a client must not be able to omit one.
+- **The model never supplies identity.** MCP tools take no `user_id`
+  argument - it arrives as the `X-User-Id` header, set when the API builds its
+  client. `test_no_pantry_tool_accepts_a_user_id_argument` is the regression
+  test; keep it passing. The servers must stay `stateless_http=True`, or a
+  tool call can observe the first request's context in a session and get the
+  wrong user.
+- **Plans are typed.** `agent/models.py` is the contract. Ingredient
+  extraction, allergen checking and grocery aggregation are data operations
+  on it, not string handling.
+- **The retriever travels in run config, not state.** State is checkpointed
+  and a live search client is not serialisable.
+- **Nodes take `(state, config)`** where they need the config; the graph is
+  compiled by `build_graph(checkpointer, store)` so tests can use in-memory
+  persistence.
+
 ## State of play
 
-Phase 0 (foundation) and Phase 1 (retrieval) are done.
+Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
 
-Known-wrong behaviour, deliberately left with failing tests that describe it
-(`tests/test_agent_graph.py`, marked `xfail(strict=True)`):
+The two defects that Phase 1 left as `xfail(strict=True)` tests are fixed and
+those tests now pass normally, under their original names at the top of
+`tests/test_agent_graph.py`.
 
-1. The allergen guard **fails open** - after `LLM_MAX_PLAN_RETRIES` it returns
-   `"pass"` and ships a plan it just rejected. It must fail closed.
-2. Allergen matching is substring-based: `"nut"` matches coconut and nutmeg,
-   and `"peanut"` misses satay. It needs a normalised taxonomy.
-
-Other open items are marked `FIXME(phase-2)` in `agent/`. The grocery node
-still reads a `_pending_ingredients` key that nothing populates, the plan is
-unstructured LLM text rather than a validated model, and
-`agent/checkpointer.py` is a hand-rolled Cosmos saver that should be replaced
-by the one in `langchain-azure-ai`.
+Still open: no tracing or evals wired to Foundry (Phase 3), no IaC or CI
+(Phase 4). The MCP internal token is a shared secret rather than a per-user
+credential, so the tool servers belong on the API's own network.
 
 See `docs/implementation-plan.md` for the phase plan.
