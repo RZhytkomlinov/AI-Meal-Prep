@@ -1,0 +1,86 @@
+/**
+ * Ephemeral layer: Azure AI Search, and nothing else.
+ *
+ * Search is the only resource in this project with a fixed hourly charge
+ * above pennies, so it is the only one worth tearing down. Everything else
+ * is consumption-billed and lives in ../persistent.
+ *
+ *   terraform -chdir=terraform/ephemeral apply     # before a test session
+ *   terraform -chdir=terraform/ephemeral destroy   # after
+ *
+ * Destroying this takes the index and its documents with it. That is fine:
+ * rebuilding is two commands and a few minutes, and both are already
+ * automated.
+ *
+ *   uv run python -m rags.index_schema
+ *   uv run python -m evals.run_retrieval_eval --ingest
+ *
+ * There is no dependency from the Azure OpenAI account to this service - they
+ * are unrelated resource types - so the model deployments are untouched by a
+ * destroy here. The app reaches Search directly through the SDK in
+ * rags/retriever.py, not through a Foundry connection, so nothing in the
+ * persistent layer is left pointing at a service that no longer exists.
+ */
+
+data "terraform_remote_state" "persistent" {
+  backend = "local"
+
+  config = {
+    path = "${path.module}/../persistent/terraform.tfstate"
+  }
+}
+
+locals {
+  persistent = data.terraform_remote_state.persistent.outputs
+
+  # Built the same way as the persistent layer's names, from the same
+  # name_suffix, so the endpoint is reproducible across teardowns.
+  name = "srch-${local.persistent.naming.project}-${local.persistent.naming.environment}-${var.name_suffix}"
+
+  tags = merge({
+    project     = local.persistent.naming.project
+    environment = local.persistent.naming.environment
+    managed_by  = "terraform"
+    layer       = "ephemeral"
+  }, var.tags)
+}
+
+resource "azurerm_search_service" "main" {
+  name                = local.name
+  resource_group_name = local.persistent.resource_group_name
+  location            = local.persistent.location
+  sku                 = var.search_sku
+
+  # The free tier rejects both counts, so they are only set on a paid tier.
+  replica_count   = var.search_sku == "free" ? null : 1
+  partition_count = var.search_sku == "free" ? null : 1
+
+  # Also rejected on the free tier; null leaves the semantic ranker off.
+  semantic_search_sku = var.search_sku == "free" ? null : var.semantic_search_sku
+
+  local_authentication_enabled = var.local_authentication_enabled
+
+  tags = local.tags
+}
+
+# --- Data-plane access ------------------------------------------------------
+#
+# Two roles, and both are needed. This catches people out: Index Data
+# Contributor lets you write documents but NOT create or update an index, so
+# with it alone `python -m rags.index_schema` fails with 403 while ingestion
+# looks like it should work. Service Contributor covers index management.
+#
+# Both are scoped to the search service, so they are deleted along with it and
+# recreated by the next apply. The principal comes from the persistent layer.
+
+resource "azurerm_role_assignment" "index_data_contributor" {
+  scope                = azurerm_search_service.main.id
+  role_definition_name = "Search Index Data Contributor"
+  principal_id         = local.persistent.developer_principal_id
+}
+
+resource "azurerm_role_assignment" "service_contributor" {
+  scope                = azurerm_search_service.main.id
+  role_definition_name = "Search Service Contributor"
+  principal_id         = local.persistent.developer_principal_id
+}

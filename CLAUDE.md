@@ -22,6 +22,7 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   alembic/            migrations
   tests/              pytest; no Azure needed
 simple_ui/            Vite + React + MSAL sign-in
+terraform/            persistent/ and ephemeral/ layers; see its README
 docs/                 architecture notes, Azure inventory, ADRs
 ```
 
@@ -80,6 +81,25 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
   `API_ENV_FILE` at a nonexistent path so a local `.env` cannot leak in.
+
+## Infrastructure
+
+- **Two Terraform layers, split by idle cost.** `terraform/persistent/` holds
+  everything that is consumption-billed or holds data: Blob, Cosmos
+  (serverless), Azure SQL (serverless, auto-pausing), the Azure OpenAI
+  account and its two deployments, Log Analytics, App Insights, and every
+  data-plane role assignment. `terraform/ephemeral/` holds Azure AI Search
+  and nothing else, because it is the only resource with a fixed hourly
+  charge worth avoiding. Apply it before a test session, destroy it after.
+- **`name_suffix` is a variable, never generated.** Globally-unique names need
+  a suffix, but the ephemeral layer's state is discarded on every teardown, so
+  a `random_string` would come back different and change `SEARCH_ENDPOINT`.
+  The same value must appear in both layers' tfvars.
+- **Search needs two roles, not one.** `Search Index Data Contributor` writes
+  documents but cannot create an index, so `rags.index_schema` 403s with it
+  alone. `Search Service Contributor` covers index management.
+- A teardown destroys the index and its documents. Rebuild with
+  `python -m rags.index_schema` then `--ingest`; `.env` does not change.
 
 ## Retrieval notes
 

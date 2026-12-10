@@ -1,5 +1,12 @@
 # Azure resources
 
+> Everything below is provisioned by `terraform/` - see
+> [terraform/README.md](../terraform/README.md). This file stays the
+> explanation of *why* each resource and role is needed; the Terraform is the
+> definition of *what* exists. The one thing Terraform cannot do is the SQL
+> `CREATE USER ... FROM EXTERNAL PROVIDER` grant below, which is a
+> database-level operation rather than an ARM role.
+
 Inventory and the access each one needs. **No secrets in this file** - values
 live in `.env` (local) or Key Vault / Container Apps secrets (deployed).
 

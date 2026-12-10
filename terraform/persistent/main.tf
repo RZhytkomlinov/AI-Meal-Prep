@@ -1,0 +1,316 @@
+/**
+ * Persistent layer: everything that is either cheap to leave running or holds
+ * data worth keeping.
+ *
+ * Nothing here has a fixed hourly charge of any size. Azure OpenAI bills per
+ * token, Cosmos is serverless and bills per request, the SQL database is
+ * serverless and pauses when idle, and Blob and Log Analytics cost pennies at
+ * this volume. So this layer is applied once and left alone.
+ *
+ * The one resource with a real idle cost - Azure AI Search - lives in
+ * ../ephemeral, which is applied and destroyed around a test session. See
+ * ../README.md for the cycle.
+ */
+
+locals {
+  # Hyphens where the resource type allows them, nothing where it does not
+  # (storage accounts and Cosmos account names reject them).
+  base      = "${var.project}-${var.environment}-${var.name_suffix}"
+  base_flat = "${var.project}${var.environment}${var.name_suffix}"
+
+  tags = merge({
+    project     = var.project
+    environment = var.environment
+    managed_by  = "terraform"
+    layer       = "persistent"
+  }, var.tags)
+}
+
+resource "azurerm_resource_group" "main" {
+  name     = "rg-${local.base}"
+  location = var.location
+  tags     = local.tags
+}
+
+# --- Blob Storage: uploaded recipe files, and the ingestion queue -----------
+
+resource "azurerm_storage_account" "main" {
+  name                     = local.base_flat
+  resource_group_name      = azurerm_resource_group.main.name
+  location                 = azurerm_resource_group.main.location
+  account_tier             = "Standard"
+  account_replication_type = "LRS"
+  min_tls_version          = "TLS1_2"
+
+  # The application never uses an access key: it authenticates with
+  # DefaultAzureCredential against BLOB_ACCOUNT_URL. Key access stays enabled
+  # at the control plane only because Terraform creates the container and the
+  # queue through the data plane, and on a first apply the role assignment
+  # below does not exist yet - so disabling keys here makes the very apply
+  # that grants the role fail. Leave BLOB_CONNECTION_STRING blank in .env.
+  shared_access_key_enabled = true
+
+  blob_properties {
+    # Uploaded recipes are the source of truth for the search index, so a
+    # mistaken delete is recoverable for a week.
+    delete_retention_policy {
+      days = 7
+    }
+  }
+
+  tags = local.tags
+}
+
+resource "azurerm_storage_container" "uploads" {
+  name                  = "recipe-uploads"
+  storage_account_id    = azurerm_storage_account.main.id
+  container_access_type = "private"
+}
+
+# Somewhere for this layer's own state to live once you move off local state;
+# see the commented backend block in versions.tf.
+resource "azurerm_storage_container" "tfstate" {
+  name                  = "tfstate"
+  storage_account_id    = azurerm_storage_account.main.id
+  container_access_type = "private"
+}
+
+resource "azurerm_storage_queue" "ingestion" {
+  name               = "recipe-ingestion"
+  storage_account_id = azurerm_storage_account.main.id
+}
+
+# --- Cosmos DB: plan state, pantry, memory, LangGraph checkpoints -----------
+
+resource "azurerm_cosmosdb_account" "main" {
+  name                = local.base
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  offer_type          = "Standard"
+  kind                = "GlobalDocumentDB"
+
+  # Serverless: billed per request unit, nothing while idle. The alternative,
+  # provisioned throughput, bills hourly per container and would make this
+  # layer expensive to leave up - which is the whole point of the split.
+  capabilities {
+    name = "EnableServerless"
+  }
+
+  # Keys off. The app reads COSMOS_ENDPOINT with DefaultAzureCredential and
+  # the data-plane role assigned below; COSMOS_KEY stays blank.
+  local_authentication_enabled = false
+
+  consistency_policy {
+    # Session is the default and the right one here: one user's agent run
+    # reads its own writes, and there is no cross-user ordering requirement.
+    consistency_level = "Session"
+  }
+
+  geo_location {
+    location          = azurerm_resource_group.main.location
+    failover_priority = 0
+  }
+
+  tags = local.tags
+}
+
+resource "azurerm_cosmosdb_sql_database" "main" {
+  name                = "mealplanner"
+  resource_group_name = azurerm_resource_group.main.name
+  account_name        = azurerm_cosmosdb_account.main.name
+}
+
+resource "azurerm_cosmosdb_sql_container" "containers" {
+  # Partitioned by /user_id throughout, so one agent run reads a single
+  # partition. docs/azure-resources.md lists what each one holds.
+  for_each = toset([
+    "week_plans",
+    "pantry",
+    "grocery_lists",
+    "memory",
+    "checkpoints",
+  ])
+
+  name                = each.value
+  resource_group_name = azurerm_resource_group.main.name
+  account_name        = azurerm_cosmosdb_account.main.name
+  database_name       = azurerm_cosmosdb_sql_database.main.name
+  partition_key_paths = ["/user_id"]
+  partition_key_kind  = "Hash"
+}
+
+# --- Azure SQL: users, allergies, preferences -------------------------------
+
+resource "azurerm_mssql_server" "main" {
+  name                = "sql-${local.base}"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  version             = "12.0"
+
+  # No SQL login at all. Allergies are a hard safety constraint read from this
+  # database, so the fewer credentials that can reach it, the better.
+  azuread_administrator {
+    login_username              = var.sql_admin_login
+    object_id                   = var.sql_admin_object_id
+    azuread_authentication_only = true
+  }
+
+  tags = local.tags
+}
+
+resource "azurerm_mssql_database" "main" {
+  name      = "mealplanner"
+  server_id = azurerm_mssql_server.main.id
+
+  # Serverless General Purpose: compute pauses after an idle period and stops
+  # billing. The trade is a cold start of roughly a minute on the first query
+  # after a pause, which is fine for a dev environment and is the reason this
+  # database can sit in the persistent layer at all.
+  sku_name                    = "GP_S_Gen5_2"
+  min_capacity                = var.sql_min_capacity
+  auto_pause_delay_in_minutes = var.sql_auto_pause_minutes
+  max_size_gb                 = 32
+  collation                   = "SQL_Latin1_General_CP1_CI_AS"
+
+  tags = local.tags
+}
+
+resource "azurerm_mssql_firewall_rule" "azure_services" {
+  name             = "AllowAzureServices"
+  server_id        = azurerm_mssql_server.main.id
+  start_ip_address = "0.0.0.0"
+  end_ip_address   = "0.0.0.0"
+}
+
+resource "azurerm_mssql_firewall_rule" "developer" {
+  count = var.developer_ip_address == "" ? 0 : 1
+
+  name             = "AllowDeveloper"
+  server_id        = azurerm_mssql_server.main.id
+  start_ip_address = var.developer_ip_address
+  end_ip_address   = var.developer_ip_address
+}
+
+# --- Models -----------------------------------------------------------------
+
+resource "azurerm_cognitive_account" "openai" {
+  name                = "oai-${local.base}"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = var.openai_location
+  kind                = "OpenAI"
+  sku_name            = "S0"
+
+  # langchain-openai builds its URLs against https://<name>.openai.azure.com,
+  # which only exists when the account has a custom subdomain.
+  custom_subdomain_name = "oai-${local.base}"
+
+  # Keyless: the app holds a token from DefaultAzureCredential and the
+  # Cognitive Services OpenAI User role below. AZURE_OPENAI_API_KEY stays
+  # blank.
+  local_auth_enabled = false
+
+  tags = local.tags
+}
+
+# Chat and embeddings must be separate deployments, each named after its
+# model, so LLM_CHAT_MODEL=azure_openai:gpt-4o-mini needs no further mapping.
+resource "azurerm_cognitive_deployment" "chat" {
+  name                 = var.chat_model.name
+  cognitive_account_id = azurerm_cognitive_account.openai.id
+
+  model {
+    format  = "OpenAI"
+    name    = var.chat_model.name
+    version = var.chat_model.version
+  }
+
+  sku {
+    name     = "Standard"
+    capacity = var.chat_model.capacity
+  }
+}
+
+resource "azurerm_cognitive_deployment" "embedding" {
+  name                 = var.embedding_model.name
+  cognitive_account_id = azurerm_cognitive_account.openai.id
+
+  model {
+    format  = "OpenAI"
+    name    = var.embedding_model.name
+    version = var.embedding_model.version
+  }
+
+  sku {
+    name     = "Standard"
+    capacity = var.embedding_model.capacity
+  }
+
+  # One deployment at a time per account: concurrent creates on the same
+  # Cognitive Services account conflict.
+  depends_on = [azurerm_cognitive_deployment.chat]
+}
+
+# --- Observability ----------------------------------------------------------
+
+resource "azurerm_log_analytics_workspace" "main" {
+  name                = "log-${local.base}"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  sku                 = "PerGB2018"
+  retention_in_days   = 30
+  tags                = local.tags
+}
+
+resource "azurerm_application_insights" "main" {
+  name                = "appi-${local.base}"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  workspace_id        = azurerm_log_analytics_workspace.main.id
+  application_type    = "web"
+  tags                = local.tags
+}
+
+# --- Data-plane access for the developer identity ---------------------------
+#
+# Each of these is a data-plane role. Owner on the subscription grants none of
+# them, which is the usual reason a keyless setup returns 403 from a service
+# the portal happily shows you.
+
+resource "azurerm_role_assignment" "blob" {
+  scope                = azurerm_storage_account.main.id
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = var.developer_principal_id
+}
+
+resource "azurerm_role_assignment" "queue" {
+  # The ingestion worker reads and deletes messages, so Contributor rather
+  # than the message-processor role.
+  scope                = azurerm_storage_account.main.id
+  role_definition_name = "Storage Queue Data Contributor"
+  principal_id         = var.developer_principal_id
+}
+
+resource "azurerm_role_assignment" "openai" {
+  scope                = azurerm_cognitive_account.openai.id
+  role_definition_name = "Cognitive Services OpenAI User"
+  principal_id         = var.developer_principal_id
+}
+
+resource "azurerm_role_assignment" "metrics" {
+  scope                = azurerm_application_insights.main.id
+  role_definition_name = "Monitoring Metrics Publisher"
+  principal_id         = var.developer_principal_id
+}
+
+resource "azurerm_cosmosdb_sql_role_assignment" "data_contributor" {
+  resource_group_name = azurerm_resource_group.main.name
+  account_name        = azurerm_cosmosdb_account.main.name
+  principal_id        = var.developer_principal_id
+
+  # The built-in "Cosmos DB Built-in Data Contributor" definition. Cosmos
+  # does not expose its data-plane roles by name the way azurerm_role_
+  # assignment does, so the id is constructed: 0...002 is the documented GUID
+  # for that built-in role. Scoped to the whole account.
+  role_definition_id = "${azurerm_cosmosdb_account.main.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002"
+  scope              = azurerm_cosmosdb_account.main.id
+}

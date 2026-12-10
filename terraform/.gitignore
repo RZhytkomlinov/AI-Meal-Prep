@@ -1,0 +1,16 @@
+# State holds endpoints, object ids and connection details in clear text.
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+.terraform/
+crash.log
+crash.*.log
+
+# Real variable files carry tenant and principal ids. The .example files are
+# committed; anything else is yours.
+*.tfvars
+!*.tfvars.example
+*.auto.tfvars
+
+# The dependency lock file IS committed on purpose, so an apply six months
+# from now resolves the same provider versions.
