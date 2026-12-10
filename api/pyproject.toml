@@ -42,6 +42,12 @@ dependencies = [
 [dependency-groups]
 dev = [
     "aiosqlite>=0.20.0",
+    # anyio is a transitive dependency (starlette, httpx), but its pytest
+    # plugin is auto-loaded via the pytest11 entry point, and before 4.15.0 it
+    # imports _pytest.python.CallSpec2 - which pytest 9.2 renamed to CallSpec.
+    # With filterwarnings=error below, that warning aborts the whole session
+    # during plugin loading, before a single test runs. Floored here.
+    "anyio>=4.16.0",
     "mypy>=1.14.0",
     "pre-commit>=4.0.0",
     "pytest>=8.3.0",
@@ -128,7 +134,14 @@ addopts = "-q --strict-markers --strict-config"
 markers = [
     "integration: needs live Azure resources; deselect with -m 'not integration'",
 ]
-filterwarnings = ["error::DeprecationWarning"]
+filterwarnings = [
+    "error::DeprecationWarning",
+    # Belt and braces for the anyio floor above: if someone's environment
+    # resolves anyio < 4.15, this keeps its plugin loadable instead of killing
+    # the run. Bound to that one module and message, so every other
+    # DeprecationWarning is still an error. Inert on anyio >= 4.15.
+    "default:.*CallSpec2 has been renamed.*:DeprecationWarning:anyio.pytest_plugin",
+]
 
 [tool.coverage.run]
 source = ["."]

@@ -132,14 +132,51 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## State of play
 
-Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
+Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done, as
+four commits. Phases 3 (Foundry tracing, safety, evals) and 4 (deploy, IaC,
+CI) are not started. `docs/implementation-plan.md` has the per-phase detail.
 
-The two defects that Phase 1 left as `xfail(strict=True)` tests are fixed and
-those tests now pass normally, under their original names at the top of
-`tests/test_agent_graph.py`.
+### The one thing to know first
 
-Still open: no tracing or evals wired to Foundry (Phase 3), no IaC or CI
-(Phase 4). The MCP internal token is a shared secret rather than a per-user
-credential, so the tool servers belong on the API's own network.
+**None of this has ever been executed.** All three phases were written and
+checked statically only: `ast.parse` on every file, `ruff check` clean, `mypy`
+module resolution clean, plus standalone smoke runs of the pure-logic modules
+(chunking, allergens, filters, metrics) with stubbed dependencies. The
+environment it was authored in could not install the dependencies, so
+`pytest` has never run. The 223 test functions across 17 files are unverified.
 
-See `docs/implementation-plan.md` for the phase plan.
+Getting `uv run pytest` green is the highest-priority task, ahead of any new
+feature or phase. Expect failures in fixture wiring and in the APIs listed
+below. Those smoke runs did catch four real bugs, so the code is not
+unexamined - but it is unrun.
+
+### Known-uncertain spots, roughly by risk
+
+1. `agent/persistence.py` - `langchain-azure-cosmosdb`'s `CosmosDBSaver`
+   signature came from its docs. `AsyncCosmosDBStore`'s constructor could not
+   be confirmed, so the code tries `from_conn_info`, then the plain
+   constructor, then falls back to in-memory. Check the
+   `Graph persistence: ...` line at startup to see which path was taken.
+2. `rags/index_schema.py` - written against azure-search-documents **12.x**
+   (upper-case `SearchFieldDataType` members, `retrievable` rather than
+   `hidden`). Most documentation online still shows the 11.x spelling.
+3. `agent/nodes/generate.py` - uses `create_agent(..., response_format=
+   WeekPlan)` and reads a `structured_response` key. `extract_week_plan` is
+   deliberately forgiving about the envelope for exactly this reason.
+4. `mcp_servers/pantry_server/main.py` - reads headers through
+   `ctx.request_context.request.headers`. This depends on
+   `stateless_http=True`; do not remove it.
+5. `filterwarnings = ["error::DeprecationWarning"]` in `pyproject.toml` is
+   strict, and it already turned an anyio/pytest version clash into a
+   session-killing error once. If the Azure SDKs or langchain emit
+   deprecations on import, narrow the filter rather than deleting it.
+
+### Beyond the phases
+
+- Nothing is deployed. No CI. No tracing. No eval numbers recorded anywhere -
+  `evals/` can produce them but has never been run.
+- `origin` points at the GitHub repo; nothing has been pushed yet.
+- The MCP internal token is a shared secret, not a per-user credential, so the
+  tool servers belong on the API's own network, never the open internet.
+- `api/api.zip` is a stale pre-repo snapshot sitting in the working tree. It is
+  gitignored; delete it when convenient.
