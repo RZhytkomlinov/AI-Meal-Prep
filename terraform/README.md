@@ -136,6 +136,15 @@ the same name fails until the deleted account is purged. The persistent layer
 is not meant to be destroyed often, but when it is, this is the difference
 between a clean re-apply and a manual `az cognitiveservices account purge`.
 
+**The lock files are committed**, so an apply six months from now resolves
+the same provider version. They currently carry only the `windows_amd64`
+hash. When CI arrives, add the Linux one before the first pipeline run, or
+`terraform init` there will fail verification:
+
+```powershell
+terraform -chdir=terraform/persistent providers lock -platform=linux_amd64 -platform=windows_amd64
+```
+
 **Local state.** The persistent layer creates a `tfstate` container for when
 you want a remote backend; `persistent/versions.tf` has the block to
 uncomment. The ephemeral layer stays local on purpose - its state is
