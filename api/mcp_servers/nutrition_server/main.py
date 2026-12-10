@@ -79,22 +79,18 @@ def create_server(settings: Settings, http_client: httpx.AsyncClient) -> FastMCP
     return mcp
 
 
-if __name__ == "__main__":
-    from contextlib import asynccontextmanager
-
-    from config.settings import get_settings
+async def main(settings: Settings) -> None:
     from mcp_servers.runtime import serve
 
-    # Composition root: this process resolves its settings exactly once.
-    settings = get_settings()
     configure_logging(settings)
-    http_client = httpx.AsyncClient(timeout=REQUEST_TIMEOUT)
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as http_client:
+        await serve(create_server(settings, http_client))
 
-    @asynccontextmanager
-    async def scope():
-        try:
-            yield
-        finally:
-            await http_client.aclose()
 
-    serve(create_server(settings, http_client), scope())
+if __name__ == "__main__":
+    import asyncio
+
+    from config.settings import get_settings
+
+    # Composition root: this process resolves its settings exactly once.
+    asyncio.run(main(get_settings()))

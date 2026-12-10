@@ -218,8 +218,8 @@ async def evaluate_filters(
 
 async def main_async(args: argparse.Namespace, settings: Settings) -> int:
     configure_logging(settings)
-    # Only the shared clients and models: no database, queue, auth or graph.
-    external = await ExternalServices.create(settings, only=())
+    # Search and Blob only: no database, queue, auth or graph.
+    external = await ExternalServices.create(settings, only={"search", "blob"})
     try:
         return await _run(args, external)
     finally:

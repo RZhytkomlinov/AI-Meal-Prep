@@ -227,6 +227,9 @@ class Settings(BaseSettings):
 
     app_env: Literal["local", "dev", "prod"] = "local"
     log_level: str = "INFO"
+    # Also write rotating files under api/logs/. Off by default so tests, the
+    # eval CLI and containers log to stdout only; set LOG_TO_FILE=true locally.
+    log_to_file: bool = False
     cors_origins: list[str] = ["http://localhost:3000", "http://localhost:5173"]
     applicationinsights_connection_string: str = ""
 

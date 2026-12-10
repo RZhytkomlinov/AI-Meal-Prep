@@ -17,9 +17,12 @@ from mcp_client.client import TOKEN_HEADER, USER_HEADER, build_client, get_mcp_t
 async def test_no_pantry_tool_accepts_a_user_id_argument(settings):
     """The regression test for the access-control hole. If a user_id parameter
     ever reappears on one of these tools, the model can choose it again."""
-    from mcp_servers.pantry_server.main import create_server
+    from mcp_servers.pantry_server.main import PantryStore, create_server
 
-    tools = {tool.name: tool for tool in await create_server(settings).list_tools()}
+    tools = {
+        tool.name: tool
+        for tool in await create_server(settings, PantryStore(object())).list_tools()
+    }
 
     assert set(tools) == {"check_stock", "add_item", "deduct_used", "list_pantry"}
     for name, tool in tools.items():

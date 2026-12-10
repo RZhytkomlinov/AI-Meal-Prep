@@ -66,7 +66,11 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - **No clients at import time.** Everything long-lived is built in
   `ExternalServices.create(settings)` (`external_services.py`, the one composition
   root, shared by the API lifespan, the worker and the eval CLI) and reached
-  through a dependency in `dependencies/`. Import-time clients were
+  through a dependency in `dependencies/`. A process asks only for what it uses:
+  `create(settings, only={"cosmos"})` for the pantry server, `{"search", "blob"}`
+  for the eval CLI. MCP servers are served with `mcp_servers.runtime.serve` on
+  the caller's loop, never `FastMCP(lifespan=...)` (it runs per request when
+  stateless). Import-time clients were
   the original sin here: they made tests need live Azure and leaked
   connections.
 - **Async SDKs only.** Use `azure.*.aio` clients. A synchronous Azure call in

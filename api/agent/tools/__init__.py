@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from langchain_core.tools import BaseTool
@@ -19,7 +20,7 @@ async def get_mcp_tools_for_user(
     return await _get_mcp_tools(settings, server_names, user_id=user_id)
 
 
-def retriever_from_config(config: dict[str, Any] | None) -> Any:
+def retriever_from_config(config: Mapping[str, Any] | None) -> Any:
     """Pull the recipe retriever out of the run config.
 
     It travels in ``configurable`` rather than in graph state because state is
@@ -30,7 +31,7 @@ def retriever_from_config(config: dict[str, Any] | None) -> Any:
     return ((config or {}).get("configurable") or {}).get("retriever")
 
 
-def user_id_from(state: dict[str, Any], config: dict[str, Any] | None = None) -> str:
+def user_id_from(state: Mapping[str, Any], config: Mapping[str, Any] | None = None) -> str:
     """User id from state, falling back to the config.
 
     State is the normal source; the config carries it too so a node reached

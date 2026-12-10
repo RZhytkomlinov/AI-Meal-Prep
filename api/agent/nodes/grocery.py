@@ -14,10 +14,7 @@ Fixes from the first version:
   interrupting again. Edits are now trusted and saved.
 """
 
-from __future__ import annotations
-
-from typing import Any
-
+from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from agent.models import GroceryItem, GroceryList
@@ -30,7 +27,7 @@ def make_build_grocery_list_node(settings: Settings):
     """The grocery-list node, bound to ``settings`` (for the MCP client)."""
 
     async def build_grocery_list_node(
-        state: MealPlanState, config: dict[str, Any] | None = None
+        state: MealPlanState, config: RunnableConfig | None = None
     ) -> dict:
         """Price the ingredients that are not already in the pantry."""
         pending = state.get("pending_ingredients") or []
@@ -78,7 +75,7 @@ async def _price_items(
     settings: Settings,
     names: list[str],
     state: MealPlanState,
-    config: dict[str, Any] | None = None,
+    config: RunnableConfig | None = None,
 ) -> dict[str, float]:
     """Look up prices via the grocery MCP server.
 

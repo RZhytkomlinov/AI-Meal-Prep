@@ -10,10 +10,12 @@ arguments; nothing downstream is given the container itself. Request handlers
 reach individual services through ``dependencies/`` (``get_database``,
 ``get_embedder``, ...), which read typed attributes from here.
 
-Always built: Azure clients, embedder, metadata extractor. Optional, chosen
-with ``only=``: ``database``, ``queue``, ``auth``, ``graph``, ``worker``. A
-process that needs less (the worker has no use for a compiled graph; the eval
-CLI needs no database) simply asks for less.
+Always built: embedder and metadata extractor (both lazy, so free). Everything
+else is chosen with ``only=``: ``cosmos``, ``search``, ``blob``, ``database``,
+``queue``, ``auth``, ``graph``, ``worker``. A process asks for what it uses:
+the pantry server is ``only={"cosmos"}``, the eval CLI ``{"search", "blob"}``.
+Components imply what they depend on (``queue`` needs ``blob``), so asking for
+the queue never silently yields none.
 
 Startup stays tolerant, as before: an unconfigured service is left ``None`` and
 reported by ``/health/ready`` rather than killing the process.
@@ -40,7 +42,27 @@ from rags.ingestion_queue import QueueBackend, create_queue_backend
 
 logger = get_logger("app.external")
 
-COMPONENTS = frozenset({"database", "queue", "auth", "graph", "worker"})
+COMPONENTS = frozenset({"cosmos", "search", "blob", "database", "queue", "auth", "graph", "worker"})
+
+# What a component cannot work without. Resolved transitively in ``create``.
+_IMPLIES: dict[str, frozenset[str]] = {
+    "queue": frozenset({"blob"}),
+    "worker": frozenset({"queue", "database", "search", "blob"}),
+}
+
+
+def _resolve(only: Iterable[str] | None) -> set[str]:
+    wanted = set(COMPONENTS if only is None else only)
+    unknown = wanted - COMPONENTS
+    if unknown:
+        raise ValueError(f"Unknown component(s) {sorted(unknown)}; expected {sorted(COMPONENTS)}")
+    pending = list(wanted)
+    while pending:
+        for dependency in _IMPLIES.get(pending.pop(), ()):
+            if dependency not in wanted:
+                wanted.add(dependency)
+                pending.append(dependency)
+    return wanted
 
 
 @dataclass(slots=True)
@@ -62,17 +84,17 @@ class ExternalServices:
     async def create(
         cls, settings: Settings, *, only: Iterable[str] | None = None
     ) -> ExternalServices:
-        wanted = set(COMPONENTS if only is None else only)
-        unknown = wanted - COMPONENTS
-        if unknown:
-            raise ValueError(
-                f"Unknown component(s) {sorted(unknown)}; expected {sorted(COMPONENTS)}"
-            )
+        wanted = _resolve(only)
 
         stack = AsyncExitStack()
         await stack.__aenter__()
         try:
-            clients = await AzureClients.create(settings)
+            clients = await AzureClients.create(
+                settings,
+                cosmos="cosmos" in wanted,
+                search="search" in wanted,
+                blob="blob" in wanted,
+            )
             stack.push_async_callback(clients.aclose)
 
             external = cls(

@@ -5,7 +5,7 @@ nothing and reads no environment. Handlers and the level are attached once, at
 a process entry point, by ``configure_logging(settings)``.
 
 Writes to stdout always (that is what container platforms collect) and to a
-rotating file only for local development.
+rotating file only when ``Settings.log_to_file`` is set.
 """
 
 from __future__ import annotations
@@ -47,9 +47,9 @@ def configure_logging(settings: Settings) -> None:
         stream_handler.setFormatter(formatter)
         target.addHandler(stream_handler)
 
-        # File logging is a local-dev convenience only. In dev/prod the
-        # platform collects stdout, and a writable directory is not guaranteed.
-        if settings.is_local:
+        # Opt-in: the platform collects stdout, and a writable directory is
+        # not guaranteed.
+        if settings.log_to_file:
             try:
                 LOG_DIR.mkdir(exist_ok=True)
                 file_handler = RotatingFileHandler(

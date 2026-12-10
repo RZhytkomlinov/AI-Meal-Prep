@@ -15,13 +15,12 @@ Three changes from the first version:
   retried as a swap rather than regenerating the whole week.
 """
 
-from __future__ import annotations
-
 import json
 from collections.abc import Callable
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain_core.runnables import RunnableConfig
 
 from agent.llm import lazy_chat_model
 from agent.models import WeekPlan
@@ -167,7 +166,7 @@ async def _run_agent(llm: Any, state: MealPlanState, task: str, tools: list) -> 
 
 
 async def _tools_for(
-    settings: Settings, state: MealPlanState, config: dict[str, Any] | None
+    settings: Settings, state: MealPlanState, config: RunnableConfig | None
 ) -> list:
     """Recipe search plus the MCP tool servers, all bound to this user."""
     from agent.tools import build_tools, retriever_from_config, user_id_from
@@ -188,7 +187,7 @@ def make_plan_nodes(settings: Settings, llm: Callable[[], Any] | None = None):
     get_llm = llm or lazy_chat_model(settings, temperature=settings.llm.temperature)
 
     async def generate_plan_node(
-        state: MealPlanState, config: dict[str, Any] | None = None
+        state: MealPlanState, config: RunnableConfig | None = None
     ) -> dict:
         tools = await _tools_for(settings, state, config)
         plan = await _run_agent(get_llm(), state, _FULL_WEEK_TASK, tools)
@@ -212,7 +211,7 @@ def make_plan_nodes(settings: Settings, llm: Callable[[], Any] | None = None):
             "origin_node": "generate_plan",
         }
 
-    async def swap_meal_node(state: MealPlanState, config: dict[str, Any] | None = None) -> dict:
+    async def swap_meal_node(state: MealPlanState, config: RunnableConfig | None = None) -> dict:
         tools = await _tools_for(settings, state, config)
         current = state.get("week_plan") or {}
         task = _SWAP_TASK.format(current_plan=json.dumps(current, ensure_ascii=False)[:8000])

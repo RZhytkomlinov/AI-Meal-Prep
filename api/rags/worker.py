@@ -192,8 +192,9 @@ async def main(settings: Settings) -> None:
     if not settings.sql.configured:
         raise SystemExit("Azure SQL is not configured; the worker needs it for status rows")
 
-    # Clients, models, database and queue; no graph, no auth, no in-process worker.
-    external = await ExternalServices.create(settings, only={"database", "queue"})
+    # Search and Blob (via the queue), database and queue. No Cosmos, graph, auth
+    # or in-process worker.
+    external = await ExternalServices.create(settings, only={"database", "queue", "search"})
     if external.database is None or external.ingestion_queue is None:
         await external.aclose()
         raise SystemExit("The worker needs Azure SQL and a configured ingestion queue")

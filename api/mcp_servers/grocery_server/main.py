@@ -39,4 +39,8 @@ def create_server(price_table: Mapping[str, float] | None = None) -> FastMCP:
 
 
 if __name__ == "__main__":
-    create_server().run(transport="streamable-http")
+    import asyncio
+
+    from mcp_servers.runtime import serve
+
+    asyncio.run(serve(create_server()))

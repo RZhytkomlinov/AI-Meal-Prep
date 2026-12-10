@@ -31,14 +31,11 @@ network, never on the open internet.
 from __future__ import annotations
 
 import hmac
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 from azure.cosmos.aio import ContainerProxy
 from mcp.server.fastmcp import Context, FastMCP
 
-from config.clients import AzureClients
 from config.logger import configure_logging, get_logger
 from config.settings import Settings
 
@@ -92,16 +89,10 @@ def _caller_user_id(ctx: Context | None, settings: Settings) -> str:
 
 
 class PantryStore:
-    """Pantry documents in one Cosmos container."""
+    """Pantry documents in one Cosmos container, injected."""
 
-    def __init__(self, container: ContainerProxy | None = None) -> None:
-        self._container = container
-
-    @property
-    def container(self) -> ContainerProxy:
-        if self._container is None:
-            raise RuntimeError("Cosmos DB is not configured (set COSMOS_ENDPOINT)")
-        return self._container
+    def __init__(self, container: ContainerProxy) -> None:
+        self.container = container
 
     async def read(self, user_id: str) -> dict[str, Any]:
         from azure.cosmos.exceptions import CosmosResourceNotFoundError
@@ -111,21 +102,18 @@ class PantryStore:
         except CosmosResourceNotFoundError:
             return {"id": "current", "user_id": user_id, "items": []}
 
-    def attach(self, container: ContainerProxy) -> None:
-        self._container = container
-
     async def save(self, document: dict[str, Any]) -> None:
         await self.container.upsert_item(document)
 
 
-def create_server(settings: Settings, store: PantryStore | None = None) -> FastMCP:
+def create_server(settings: Settings, store: PantryStore) -> FastMCP:
     """Build the pantry tool server from explicit settings.
 
     Tools are closures over ``settings`` and ``store`` rather than readers of a
     global, which keeps them testable and keeps the model-facing signatures
     free of anything but the tool's own arguments.
     """
-    pantry = store or PantryStore()
+    pantry = store
     mcp = FastMCP("pantry-server", stateless_http=True)
 
     @mcp.tool()
@@ -221,30 +209,26 @@ def create_server(settings: Settings, store: PantryStore | None = None) -> FastM
     return mcp
 
 
-@asynccontextmanager
-async def pantry_scope(settings: Settings, store: PantryStore) -> AsyncIterator[None]:
-    """Open the Cosmos client for the life of the process and close it after.
+async def main(settings: Settings) -> None:
+    from external_services import ExternalServices
+    from mcp_servers.runtime import serve
 
-    Uses the same factory as the API, so there is one way to authenticate and
-    one place that closes it.
-    """
-    clients = await AzureClients.create(settings)
+    configure_logging(settings)
+    # Cosmos only: no Search, Blob, database, queue or graph in this process.
+    external = await ExternalServices.create(settings, only={"cosmos"})
     try:
-        if clients.cosmos_db is not None:
-            store.attach(clients.cosmos_db.get_container_client("pantry"))
-        else:
-            logger.warning("COSMOS_ENDPOINT is not set; pantry calls will report an error")
-        yield
+        if external.clients.cosmos_db is None:
+            raise SystemExit("COSMOS_ENDPOINT is not set; the pantry server needs Cosmos")
+        container = external.clients.cosmos_db.get_container_client("pantry")
+        await serve(create_server(settings, PantryStore(container)))
     finally:
-        await clients.aclose()
+        await external.aclose()
 
 
 if __name__ == "__main__":
+    import asyncio
+
     from config.settings import get_settings
-    from mcp_servers.runtime import serve
 
     # Composition root: this process resolves its settings exactly once.
-    settings = get_settings()
-    configure_logging(settings)
-    pantry_store = PantryStore()
-    serve(create_server(settings, pantry_store), pantry_scope(settings, pantry_store))
+    asyncio.run(main(get_settings()))
