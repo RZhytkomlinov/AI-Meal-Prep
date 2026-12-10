@@ -77,14 +77,28 @@ def verify_token(token: str, entra: EntraSettings) -> dict:
         ) from exc
 
 
-async def get_current_user(
-    request: Request,
+def get_token_claims(
     credentials: HTTPAuthorizationCredentials = Depends(_bearer),
     settings: Settings = Depends(get_app_settings),
+) -> dict:
+    """Validated claims, with no database in the dependency graph.
+
+    Separate from ``get_current_user`` on purpose. FastAPI resolves
+    sub-dependencies in declaration order, so putting token validation in its
+    own dependency and declaring it first means a request with a bad token is
+    rejected before ``get_user_service`` opens a session. Validating inside
+    ``get_current_user`` instead meant every unauthenticated request still
+    opened a database transaction first.
+    """
+    return verify_token(credentials.credentials, settings.entra)
+
+
+async def get_current_user(
+    request: Request,
+    claims: dict = Depends(get_token_claims),
     user_service: UserService = Depends(get_user_service),
 ) -> User:
     """Primary auth dependency: validated token -> application user."""
-    claims = verify_token(credentials.credentials, settings.entra)
     user = await user_service.get_or_create_user_from_sso(claims)
     # Make the subject available to logging/tracing middleware.
     request.state.user_id = user.id

@@ -132,23 +132,35 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## State of play
 
-Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done, as
-four commits. Phases 3 (Foundry tracing, safety, evals) and 4 (deploy, IaC,
-CI) are not started. `docs/implementation-plan.md` has the per-phase detail.
+Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
+Phases 3 (tracing, safety, evals) and 4 (deploy, IaC, CI) are not started.
+`docs/implementation-plan.md` has the per-phase detail.
 
 ### The one thing to know first
 
-**None of this has ever been executed.** All three phases were written and
-checked statically only: `ast.parse` on every file, `ruff check` clean, `mypy`
-module resolution clean, plus standalone smoke runs of the pure-logic modules
-(chunking, allergens, filters, metrics) with stubbed dependencies. The
-environment it was authored in could not install the dependencies, so
-`pytest` has never run. The 223 test functions across 17 files are unverified.
+**The suite now runs: 326 passed, `ruff check` and `ruff format` clean.** Up
+to this point none of the code had ever been executed - all three phases were
+written and checked statically only - so the first real run was the
+highest-priority task. It found five things:
 
-Getting `uv run pytest` green is the highest-priority task, ahead of any new
-feature or phase. Expect failures in fixture wiring and in the APIs listed
-below. Those smoke runs did catch four real bugs, so the code is not
-unexamined - but it is unrun.
+- Two dependency problems. `mcp` 2.0 moved `RequestContext` out of
+  `mcp.shared.context` and dropped `mcp.server.fastmcp`, which broke both
+  `langchain-mcp-adapters` and the three tool servers; `mcp` is now pinned to
+  `>=1.24.0,<2.0.0`. Starlette's testclient annotates against the deprecated
+  `anyio.abc.BlockingPortal` alias, which `filterwarnings = error` turned into
+  a collection failure, so there is now a narrow `default:` filter for that
+  one message.
+- Three bugs. A negative allergen term only cleared its own word, so
+  "buckwheat flour" was flagged as gluten by the bare "flour"; a negative now
+  swallows the positive aliases that qualify it. `parse_text` tried `utf-8`
+  before `utf-8-sig`, so a BOM survived into the first recipe title. And
+  `get_current_user` validated the token in its own body, which meant FastAPI
+  opened a database session for every unauthenticated request before
+  rejecting it - token validation moved out into `get_token_claims`.
+
+`mypy` is **not** clean: 50 errors, mostly in `tests/`, plus
+`user_id_from(state)` being passed a `MealPlanState` where it wants a dict.
+Only module resolution was ever verified. Worth a pass of its own.
 
 ### Known-uncertain spots, roughly by risk
 

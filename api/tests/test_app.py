@@ -63,7 +63,9 @@ def test_expected_routes_are_mounted(client, method, path):
 
 
 def test_protected_route_rejects_missing_token(client):
-    assert client.get("/auth/me").status_code == 403
+    # 401, not 403: HTTPBearer used to answer a missing Authorization header
+    # with 403, which was always the wrong code for "you did not authenticate".
+    assert client.get("/auth/me").status_code == 401
 
 
 def test_protected_route_rejects_malformed_token(client):

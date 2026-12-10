@@ -19,11 +19,14 @@ dependencies = [
     # LangGraph persistence: CosmosDBSaver for checkpoints, CosmosDBStore for
     # cross-run memory. Both fall back to DefaultAzureCredential without a key.
     "langchain-azure-cosmosdb>=1.0.0",
-    "langchain-mcp-adapters>=0.3.1",
+    "langchain-mcp-adapters>=0.3.2",
     "langchain-openai>=1.6.0",
     "langchain-text-splitters>=1.1.2",
     "langgraph>=1.2.11",
-    "mcp>=2.1.0",
+    # Hold on the 1.x line. mcp 2.0 moved RequestContext out of
+    # mcp.shared.context and dropped mcp.server.fastmcp; langchain-mcp-adapters
+    # requires <2.0.0 and the three tool servers import FastMCP from there.
+    "mcp>=1.24.0,<2.0.0",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.15.0",
     "pyjwt>=2.13.0",
@@ -141,6 +144,11 @@ filterwarnings = [
     # the run. Bound to that one module and message, so every other
     # DeprecationWarning is still an error. Inert on anyio >= 4.15.
     "default:.*CallSpec2 has been renamed.*:DeprecationWarning:anyio.pytest_plugin",
+    # Starlette's testclient still annotates against anyio.abc.BlockingPortal,
+    # which anyio 4.16 turned into a deprecated lazy alias. Nothing we can fix
+    # from here, and it fires at import time, so it would kill collection.
+    # Bound to that one alias message; every other DeprecationWarning is an error.
+    "default:The anyio\\.abc\\.[A-Za-z]+ alias is deprecated:DeprecationWarning",
 ]
 
 [tool.coverage.run]

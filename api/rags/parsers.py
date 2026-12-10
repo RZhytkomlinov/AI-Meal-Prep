@@ -55,7 +55,10 @@ def parse_text(content: bytes) -> ParsedDocument:
     visible evidence of a decoding problem, whereas silently dropping bytes
     produces text that looks fine and is subtly wrong.
     """
-    for encoding in ("utf-8", "utf-8-sig", "cp1252"):
+    # utf-8-sig first: plain "utf-8" decodes a BOM-prefixed file without error
+    # and leaves a U+FEFF at the front, which then becomes part of the first
+    # recipe title. On a file with no BOM it behaves exactly like "utf-8".
+    for encoding in ("utf-8-sig", "cp1252"):
         try:
             return ParsedDocument(text=content.decode(encoding))
         except UnicodeDecodeError:
