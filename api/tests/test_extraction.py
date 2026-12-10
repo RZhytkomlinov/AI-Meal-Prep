@@ -13,9 +13,9 @@ from rags.chunking import ParsedRecipe
 from rags.extraction import (
     DIET_TAGS,
     MEAL_TYPES,
+    MetadataExtractor,
     RecipeMetadata,
     deterministic_metadata,
-    extract_metadata,
 )
 
 
@@ -50,9 +50,8 @@ def test_deterministic_metadata_leaves_soft_fields_empty(carbonara):
 async def test_extraction_disabled_still_tags_allergens(monkeypatch, carbonara, settings):
     """Allergen tagging must survive the LLM pass being switched off."""
     monkeypatch.setattr(settings.ingestion, "extract_metadata", False)
-    monkeypatch.setattr("rags.extraction.get_settings", lambda: settings)
 
-    metadata = await extract_metadata(carbonara)
+    metadata = await MetadataExtractor(settings).extract(carbonara)
     assert metadata.suspected_allergens == ["egg", "gluten", "milk", "pork"]
     assert metadata.cuisine is None
 
@@ -61,7 +60,6 @@ async def test_allergens_are_unioned_not_replaced(monkeypatch, carbonara, settin
     """Missing an allergen is the dangerous direction, so a suspicion from
     either source is kept."""
     monkeypatch.setattr(settings.ingestion, "extract_metadata", True)
-    monkeypatch.setattr("rags.extraction.get_settings", lambda: settings)
 
     class FakeExtractor:
         async def ainvoke(self, _prompt: str) -> RecipeMetadata:
@@ -75,9 +73,9 @@ async def test_allergens_are_unioned_not_replaced(monkeypatch, carbonara, settin
                 suspected_allergens=["sulphite"],
             )
 
-    monkeypatch.setattr("rags.extraction._extractor", lambda: FakeExtractor())
+    extractor = MetadataExtractor(settings, llm=FakeExtractor())
 
-    metadata = await extract_metadata(carbonara)
+    metadata = await extractor.extract(carbonara)
     # Deterministic findings are all still present, plus the model's.
     assert set(metadata.suspected_allergens) >= {"egg", "gluten", "milk", "pork", "sulphite"}
     assert metadata.cuisine == "italian"
@@ -86,15 +84,14 @@ async def test_allergens_are_unioned_not_replaced(monkeypatch, carbonara, settin
 
 async def test_model_allergen_names_are_normalised(monkeypatch, carbonara, settings):
     monkeypatch.setattr(settings.ingestion, "extract_metadata", True)
-    monkeypatch.setattr("rags.extraction.get_settings", lambda: settings)
 
     class FakeExtractor:
         async def ainvoke(self, _prompt: str) -> RecipeMetadata:
             return RecipeMetadata(suspected_allergens=["dairy", "Nuts"])
 
-    monkeypatch.setattr("rags.extraction._extractor", lambda: FakeExtractor())
+    extractor = MetadataExtractor(settings, llm=FakeExtractor())
 
-    metadata = await extract_metadata(carbonara)
+    metadata = await extractor.extract(carbonara)
     assert "milk" in metadata.suspected_allergens
     assert "tree nut" in metadata.suspected_allergens
     assert "dairy" not in metadata.suspected_allergens
@@ -104,7 +101,6 @@ async def test_invented_tags_are_discarded(monkeypatch, carbonara, settings):
     """A model will occasionally invent a facet value, and an unknown facet is
     noise in the index."""
     monkeypatch.setattr(settings.ingestion, "extract_metadata", True)
-    monkeypatch.setattr("rags.extraction.get_settings", lambda: settings)
 
     class FakeExtractor:
         async def ainvoke(self, _prompt: str) -> RecipeMetadata:
@@ -113,9 +109,9 @@ async def test_invented_tags_are_discarded(monkeypatch, carbonara, settings):
                 meal_types=["dinner", "second breakfast"],
             )
 
-    monkeypatch.setattr("rags.extraction._extractor", lambda: FakeExtractor())
+    extractor = MetadataExtractor(settings, llm=FakeExtractor())
 
-    metadata = await extract_metadata(carbonara)
+    metadata = await extractor.extract(carbonara)
     assert metadata.diet_tags == ["vegan"]
     assert metadata.meal_types == ["dinner"]
     assert all(tag in DIET_TAGS for tag in metadata.diet_tags)
@@ -125,29 +121,27 @@ async def test_invented_tags_are_discarded(monkeypatch, carbonara, settings):
 async def test_a_failing_model_does_not_fail_the_upload(monkeypatch, carbonara, settings):
     """Tagging is an enhancement. Losing it must not lose the document."""
     monkeypatch.setattr(settings.ingestion, "extract_metadata", True)
-    monkeypatch.setattr("rags.extraction.get_settings", lambda: settings)
 
     class ExplodingExtractor:
         async def ainvoke(self, _prompt: str) -> RecipeMetadata:
             raise RuntimeError("model unavailable")
 
-    monkeypatch.setattr("rags.extraction._extractor", lambda: ExplodingExtractor())
+    extractor = MetadataExtractor(settings, llm=ExplodingExtractor())
 
-    metadata = await extract_metadata(carbonara)
+    metadata = await extractor.extract(carbonara)
     assert metadata.suspected_allergens == ["egg", "gluten", "milk", "pork"]
 
 
 async def test_stated_values_beat_the_models_reading(monkeypatch, carbonara, settings):
     monkeypatch.setattr(settings.ingestion, "extract_metadata", True)
-    monkeypatch.setattr("rags.extraction.get_settings", lambda: settings)
 
     class FakeExtractor:
         async def ainvoke(self, _prompt: str) -> RecipeMetadata:
             return RecipeMetadata(prep_minutes=90, servings=12)
 
-    monkeypatch.setattr("rags.extraction._extractor", lambda: FakeExtractor())
+    extractor = MetadataExtractor(settings, llm=FakeExtractor())
 
-    metadata = await extract_metadata(carbonara)
+    metadata = await extractor.extract(carbonara)
     # The recipe says 20 minutes and 4 servings.
     assert metadata.prep_minutes == 20
     assert metadata.servings == 4

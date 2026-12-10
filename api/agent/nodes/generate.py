@@ -18,16 +18,16 @@ Three changes from the first version:
 from __future__ import annotations
 
 import json
-from functools import lru_cache
+from collections.abc import Callable
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.chat_models import init_chat_model
 
+from agent.llm import lazy_chat_model
 from agent.models import WeekPlan
 from agent.state import MealPlanState
 from config.logger import logger
-from config.settings import get_settings
+from config.settings import Settings
 
 _SYSTEM_PROMPT = """You are a meal-planning assistant. Produce a structured \
 week of meals.
@@ -69,13 +69,6 @@ plan below.
 
 Current plan:
 {current_plan}"""
-
-
-@lru_cache(maxsize=1)
-def _llm():
-    """Built on first use, so importing this module needs no credentials."""
-    settings = get_settings()
-    return init_chat_model(settings.llm.chat_model, temperature=settings.llm.temperature)
 
 
 def _format_memory(memory: list[dict[str, Any]]) -> str:
@@ -160,8 +153,8 @@ def extract_week_plan(result: Any) -> WeekPlan | None:
     return None
 
 
-async def _run_agent(state: MealPlanState, task: str, tools: list) -> WeekPlan | None:
-    agent = create_agent(_llm(), tools=tools, response_format=WeekPlan)
+async def _run_agent(llm: Any, state: MealPlanState, task: str, tools: list) -> WeekPlan | None:
+    agent = create_agent(llm, tools=tools, response_format=WeekPlan)
     result = await agent.ainvoke(
         {
             "messages": [
@@ -173,58 +166,71 @@ async def _run_agent(state: MealPlanState, task: str, tools: list) -> WeekPlan |
     return extract_week_plan(result)
 
 
-async def _tools_for(state: MealPlanState, config: dict[str, Any] | None) -> list:
+async def _tools_for(
+    settings: Settings, state: MealPlanState, config: dict[str, Any] | None
+) -> list:
     """Recipe search plus the MCP tool servers, all bound to this user."""
     from agent.tools import build_tools, retriever_from_config, user_id_from
 
     return await build_tools(
+        settings,
         user_id=user_id_from(state, config),
         allergies=list(state.get("allergies") or []),
         retriever=retriever_from_config(config),
     )
 
 
-async def generate_plan_node(state: MealPlanState, config: dict[str, Any] | None = None) -> dict:
-    tools = await _tools_for(state, config)
-    plan = await _run_agent(state, _FULL_WEEK_TASK, tools)
-    retries = state.get("retries", 0) + 1
+def make_plan_nodes(settings: Settings, llm: Callable[[], Any] | None = None):
+    """The generate and swap nodes, bound to ``settings`` and sharing one model.
 
-    if plan is None:
+    ``llm`` is a test seam: a zero-argument getter returning a chat model.
+    """
+    get_llm = llm or lazy_chat_model(settings, temperature=settings.llm.temperature)
+
+    async def generate_plan_node(
+        state: MealPlanState, config: dict[str, Any] | None = None
+    ) -> dict:
+        tools = await _tools_for(settings, state, config)
+        plan = await _run_agent(get_llm(), state, _FULL_WEEK_TASK, tools)
+        retries = state.get("retries", 0) + 1
+
+        if plan is None:
+            return {
+                "week_plan": {},
+                "retries": retries,
+                "origin_node": "generate_plan",
+                "valid": False,
+            }
+
+        logger.info("Generated plan with %d meal(s)", len(plan.all_meals()))
         return {
-            "week_plan": {},
+            "week_plan": plan.model_dump(),
             "retries": retries,
+            # Recorded so a guard rejection retries *this* node. The first
+            # version always retried generate_plan, so a failed single-meal
+            # swap regenerated the entire week.
             "origin_node": "generate_plan",
-            "valid": False,
         }
 
-    logger.info("Generated plan with %d meal(s)", len(plan.all_meals()))
-    return {
-        "week_plan": plan.model_dump(),
-        "retries": retries,
-        # Recorded so a guard rejection retries *this* node. The first version
-        # always retried generate_plan, so a failed single-meal swap
-        # regenerated the entire week.
-        "origin_node": "generate_plan",
-    }
+    async def swap_meal_node(state: MealPlanState, config: dict[str, Any] | None = None) -> dict:
+        tools = await _tools_for(settings, state, config)
+        current = state.get("week_plan") or {}
+        task = _SWAP_TASK.format(current_plan=json.dumps(current, ensure_ascii=False)[:8000])
 
+        plan = await _run_agent(get_llm(), state, task, tools)
+        retries = state.get("retries", 0) + 1
 
-async def swap_meal_node(state: MealPlanState, config: dict[str, Any] | None = None) -> dict:
-    tools = await _tools_for(state, config)
-    current = state.get("week_plan") or {}
-    task = _SWAP_TASK.format(current_plan=json.dumps(current, ensure_ascii=False)[:8000])
+        if plan is None:
+            return {
+                "retries": retries,
+                "origin_node": "swap_meal",
+                "valid": False,
+            }
 
-    plan = await _run_agent(state, task, tools)
-    retries = state.get("retries", 0) + 1
-
-    if plan is None:
         return {
+            "week_plan": plan.model_dump(),
             "retries": retries,
             "origin_node": "swap_meal",
-            "valid": False,
         }
 
-    return {
-        "week_plan": plan.model_dump(),
-        "retries": retries,
-        "origin_node": "swap_meal",
-    }
+    return generate_plan_node, swap_meal_node

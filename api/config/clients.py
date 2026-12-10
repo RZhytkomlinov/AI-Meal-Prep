@@ -96,6 +96,17 @@ class AzureClients:
             blob=blob,
         )
 
+    def shared_credential(self) -> DefaultAzureCredential:
+        """The one credential for the process, created on first use.
+
+        Everything that needs ``DefaultAzureCredential`` (Cosmos, Blob, the
+        ingestion queue) takes it from here, so there is one token cache and
+        one thing to close.
+        """
+        if self.credential is None:
+            self.credential = DefaultAzureCredential()
+        return self.credential
+
     # --- accessors that fail loudly instead of returning None ---
 
     def require_cosmos(self) -> DatabaseProxy:

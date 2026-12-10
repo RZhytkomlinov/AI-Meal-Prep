@@ -18,13 +18,13 @@ vegan?" during retrieval costs a call per candidate chunk.
 
 from __future__ import annotations
 
-from functools import lru_cache
+from typing import Any
 
 from langchain.chat_models import init_chat_model
 from pydantic import BaseModel, Field, field_validator
 
 from config.logger import logger
-from config.settings import get_settings
+from config.settings import Settings
 from rags.allergens import CANONICAL_ALLERGENS, detect_allergens, normalise_allergen
 from rags.chunking import ParsedRecipe
 
@@ -106,16 +106,6 @@ not support an answer. For diet_tags and meal_types use only the listed \
 values."""
 
 
-@lru_cache(maxsize=1)
-def _extractor():
-    settings = get_settings()
-    # temperature 0: tagging should be reproducible across runs for the same
-    # input, so the same upload does not get different facets each time.
-    return init_chat_model(settings.llm.chat_model, temperature=0).with_structured_output(
-        RecipeMetadata
-    )
-
-
 def _truncate(text: str, limit: int = 1500) -> str:
     """Keep the prompt bounded. The first part of a method is enough to judge
     cuisine and meal type, and a 40-page PDF must not become one giant call."""
@@ -138,52 +128,75 @@ def deterministic_metadata(recipe: ParsedRecipe) -> RecipeMetadata:
     )
 
 
-async def extract_metadata(recipe: ParsedRecipe) -> RecipeMetadata:
-    """Deterministic allergens, model-inferred everything else.
+class MetadataExtractor:
+    """Recipe tagging bound to one ``Settings``.
 
-    The two allergen sets are **unioned**, never intersected. Missing an
-    allergen is the dangerous direction, so a suspicion from either source is
-    kept; the cost of a false positive is one recipe filtered out of a search.
+    Built once in the application lifespan and reached through
+    ``dependencies.model_deps.get_metadata_extractor``. The chat model is built
+    on first use; tests pass ``llm`` to substitute a fake.
     """
-    settings = get_settings()
-    baseline = deterministic_metadata(recipe)
 
-    if not settings.ingestion.extract_metadata:
-        return baseline
+    def __init__(self, settings: Settings, llm: Any = None) -> None:
+        self.settings = settings
+        self._llm = llm
 
-    try:
-        inferred: RecipeMetadata = await _extractor().ainvoke(
-            _PROMPT.format(
-                title=recipe.title or "(unknown)",
-                ingredients="\n".join(recipe.ingredients) or "(none listed)",
-                steps=_truncate(recipe.steps or recipe.full_text),
+    @property
+    def llm(self) -> Any:
+        if self._llm is None:
+            # temperature 0: tagging should be reproducible across runs for
+            # the same input, so the same upload does not get different facets
+            # each time.
+            self._llm = init_chat_model(
+                self.settings.llm.chat_model, temperature=0
+            ).with_structured_output(RecipeMetadata)
+        return self._llm
+
+    async def extract(self, recipe: ParsedRecipe) -> RecipeMetadata:
+        """Deterministic allergens, model-inferred everything else.
+
+        The two allergen sets are **unioned**, never intersected. Missing an
+        allergen is the dangerous direction, so a suspicion from either source
+        is kept; the cost of a false positive is one recipe filtered out of a
+        search.
+        """
+        baseline = deterministic_metadata(recipe)
+
+        if not self.settings.ingestion.extract_metadata:
+            return baseline
+
+        try:
+            inferred: RecipeMetadata = await self.llm.ainvoke(
+                _PROMPT.format(
+                    title=recipe.title or "(unknown)",
+                    ingredients="\n".join(recipe.ingredients) or "(none listed)",
+                    steps=_truncate(recipe.steps or recipe.full_text),
+                )
             )
-        )
-    except Exception:
-        # Tagging is an enhancement; losing it must not fail an upload.
-        logger.exception(
-            "Metadata extraction failed for %r; using deterministic tags", recipe.title
-        )
-        return baseline
+        except Exception:
+            # Tagging is an enhancement; losing it must not fail an upload.
+            logger.exception(
+                "Metadata extraction failed for %r; using deterministic tags", recipe.title
+            )
+            return baseline
 
-    # Normalise whatever the model named onto canonical allergens, then union.
-    model_allergens = {
-        canonical
-        for raw in inferred.suspected_allergens
-        if (canonical := normalise_allergen(raw)) is not None
-    }
-    allergens = sorted(set(baseline.suspected_allergens) | model_allergens)
+        # Normalise whatever the model named onto canonical allergens, then union.
+        model_allergens = {
+            canonical
+            for raw in inferred.suspected_allergens
+            if (canonical := normalise_allergen(raw)) is not None
+        }
+        allergens = sorted(set(baseline.suspected_allergens) | model_allergens)
 
-    return RecipeMetadata(
-        title=inferred.title or baseline.title,
-        cuisine=inferred.cuisine,
-        # Keep only values from the closed vocabularies; a model will
-        # occasionally invent a tag, and an unknown facet value is noise.
-        diet_tags=[tag for tag in inferred.diet_tags if tag in DIET_TAGS],
-        meal_types=[meal for meal in inferred.meal_types if meal in MEAL_TYPES],
-        suspected_allergens=allergens,
-        # Prefer what the recipe literally stated over the model's reading.
-        prep_minutes=baseline.prep_minutes or inferred.prep_minutes,
-        servings=baseline.servings or inferred.servings,
-        calories_per_serving=inferred.calories_per_serving,
-    )
+        return RecipeMetadata(
+            title=inferred.title or baseline.title,
+            cuisine=inferred.cuisine,
+            # Keep only values from the closed vocabularies; a model will
+            # occasionally invent a tag, and an unknown facet value is noise.
+            diet_tags=[tag for tag in inferred.diet_tags if tag in DIET_TAGS],
+            meal_types=[meal for meal in inferred.meal_types if meal in MEAL_TYPES],
+            suspected_allergens=allergens,
+            # Prefer what the recipe literally stated over the model's reading.
+            prep_minutes=baseline.prep_minutes or inferred.prep_minutes,
+            servings=baseline.servings or inferred.servings,
+            calories_per_serving=inferred.calories_per_serving,
+        )

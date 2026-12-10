@@ -7,11 +7,12 @@ container that cannot reach SQL should not receive traffic.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Response, status
 from sqlalchemy import text
 
 from config.settings import Settings
-from dependencies.db_deps import get_app_settings
+from dependencies.db_deps import get_app_settings, get_external
+from external_services import ExternalServices
 from schemas.health import HealthOut, ReadinessOut
 
 router = APIRouter(prefix="/health", tags=["health"])
@@ -23,10 +24,12 @@ async def live(settings: Settings = Depends(get_app_settings)) -> HealthOut:
 
 
 @router.get("/ready", response_model=ReadinessOut)
-async def ready(request: Request, response: Response) -> ReadinessOut:
+async def ready(
+    response: Response, external: ExternalServices = Depends(get_external)
+) -> ReadinessOut:
     checks: dict[str, str] = {}
 
-    database = getattr(request.app.state, "database", None)
+    database = external.database
     if database is None:
         checks["sql"] = "not configured"
     else:
@@ -37,15 +40,12 @@ async def ready(request: Request, response: Response) -> ReadinessOut:
         except Exception as exc:
             checks["sql"] = f"error: {type(exc).__name__}"
 
-    clients = getattr(request.app.state, "azure_clients", None)
-    if clients is None:
-        checks["azure"] = "not initialised"
-    else:
-        checks["cosmos"] = "ok" if clients.cosmos_db is not None else "not configured"
-        checks["search"] = "ok" if clients.search is not None else "not configured"
-        checks["blob"] = "ok" if clients.blob is not None else "not configured"
+    clients = external.clients
+    checks["cosmos"] = "ok" if clients.cosmos_db is not None else "not configured"
+    checks["search"] = "ok" if clients.search is not None else "not configured"
+    checks["blob"] = "ok" if clients.blob is not None else "not configured"
 
-    queue = getattr(request.app.state, "ingestion_queue", None)
+    queue = external.ingestion_queue
     checks["ingestion_queue"] = "ok" if queue is not None else "not configured"
 
     is_ready = all(not v.startswith("error") for v in checks.values())

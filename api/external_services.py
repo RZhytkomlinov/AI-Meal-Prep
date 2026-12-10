@@ -1,0 +1,183 @@
+"""
+The composition root: every external service the app talks to, built in one place.
+
+``ExternalServices.create(settings)`` is the single factory. The API lifespan, the
+standalone ingestion worker and the evaluation CLI all call it, so the wiring
+exists once and ``aclose()`` is the only place that decides shutdown order.
+
+Components are built from ``settings`` and handed to each other as constructor
+arguments; nothing downstream is given the container itself. Request handlers
+reach individual services through ``dependencies/`` (``get_database``,
+``get_embedder``, ...), which read typed attributes from here.
+
+Always built: Azure clients, embedder, metadata extractor. Optional, chosen
+with ``only=``: ``database``, ``queue``, ``auth``, ``graph``, ``worker``. A
+process that needs less (the worker has no use for a compiled graph; the eval
+CLI needs no database) simply asks for less.
+
+Startup stays tolerant, as before: an unconfigured service is left ``None`` and
+reported by ``/health/ready`` rather than killing the process.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Iterable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+from typing import Any
+
+from jwt import PyJWKClient
+
+from config.clients import AzureClients
+from config.database import Database
+from config.logger import get_logger
+from config.settings import Settings
+from rags.embeddings import Embedder
+from rags.extraction import MetadataExtractor
+from rags.ingestion_queue import QueueBackend, create_queue_backend
+
+logger = get_logger("app.external")
+
+COMPONENTS = frozenset({"database", "queue", "auth", "graph", "worker"})
+
+
+@dataclass(slots=True)
+class ExternalServices:
+    settings: Settings
+    clients: AzureClients
+    embedder: Embedder
+    extractor: MetadataExtractor
+    database: Database | None = None
+    ingestion_queue: QueueBackend | None = None
+    jwk_client: PyJWKClient | None = None
+    graph: Any | None = None
+    agent_store: Any | None = None
+    worker: Any | None = None
+    worker_task: asyncio.Task | None = None
+    _stack: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
+
+    @classmethod
+    async def create(
+        cls, settings: Settings, *, only: Iterable[str] | None = None
+    ) -> ExternalServices:
+        wanted = set(COMPONENTS if only is None else only)
+        unknown = wanted - COMPONENTS
+        if unknown:
+            raise ValueError(
+                f"Unknown component(s) {sorted(unknown)}; expected {sorted(COMPONENTS)}"
+            )
+
+        stack = AsyncExitStack()
+        await stack.__aenter__()
+        try:
+            clients = await AzureClients.create(settings)
+            stack.push_async_callback(clients.aclose)
+
+            external = cls(
+                settings=settings,
+                clients=clients,
+                embedder=Embedder(settings),
+                extractor=MetadataExtractor(settings),
+                _stack=stack,
+            )
+            if "database" in wanted:
+                external._build_database()
+            if "queue" in wanted:
+                await external._build_queue()
+            if "auth" in wanted:
+                external.jwk_client = PyJWKClient(
+                    settings.entra.jwks_url, cache_keys=True, lifespan=3600
+                )
+            if "worker" in wanted:
+                external._start_in_process_worker()
+            if "graph" in wanted:
+                await external._build_graph()
+        except BaseException:
+            await stack.aclose()
+            raise
+        return external
+
+    # --- components ----------------------------------------------------------
+
+    def _build_database(self) -> None:
+        if not self.settings.sql.configured:
+            logger.warning("Azure SQL not configured; database-backed routes will fail")
+            return
+        self.database = Database(self.settings.sql)
+        self._stack.push_async_callback(self.database.dispose)
+
+    async def _build_queue(self) -> None:
+        # Queues live on the storage account, so no Blob config means no queue.
+        # Upload returns a clear error rather than failing startup.
+        if self.clients.blob is None:
+            logger.warning("Blob Storage not configured; recipe uploads are unavailable")
+            return
+        try:
+            self.ingestion_queue = await create_queue_backend(
+                self.settings, self.clients.shared_credential
+            )
+        except Exception:
+            logger.exception("Could not create the ingestion queue; uploads will fail")
+            return
+        self._stack.push_async_callback(self.ingestion_queue.aclose)
+
+    def _start_in_process_worker(self) -> None:
+        if not (
+            self.settings.ingestion.use_in_process_queue
+            and self.ingestion_queue is not None
+            and self.database is not None
+        ):
+            return
+
+        # Local development convenience only: run the worker inside the API so
+        # there is one process to start. Deployed, the worker is its own
+        # container (python -m rags.worker).
+        from rags.worker import IngestionWorker
+
+        self.worker = IngestionWorker(
+            queue=self.ingestion_queue,
+            clients=self.clients,
+            database=self.database,
+            settings=self.settings,
+            embedder=self.embedder,
+            extractor=self.extractor,
+        )
+        self.worker_task = asyncio.create_task(self.worker.run())
+        self._stack.push_async_callback(self._stop_worker)
+        logger.info("In-process ingestion worker started")
+
+    async def _stop_worker(self) -> None:
+        if self.worker is None or self.worker_task is None:
+            return
+        self.worker.request_stop()
+        # Give the worker a moment to finish the message in hand, then stop
+        # waiting: shutdown must not hang on a slow embedding call.
+        with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
+            await asyncio.wait_for(self.worker_task, timeout=10)
+        if not self.worker_task.done():
+            self.worker_task.cancel()
+
+    async def _build_graph(self) -> None:
+        # Compiled once with durable persistence. It used to be compiled at
+        # import time with a module-level in-memory saver, which meant a paused
+        # grocery review could not survive a restart.
+        try:
+            from agent.graph import build_graph
+            from agent.persistence import create_persistence
+
+            persistence = await create_persistence(self.settings, self._stack)
+            self.agent_store = persistence.store
+            self.graph = build_graph(
+                self.settings, checkpointer=persistence.checkpointer, store=persistence.store
+            )
+            logger.info("Agent graph compiled with %s", persistence.describe())
+        except Exception:
+            logger.exception("Could not compile the agent graph; /agent routes will fail")
+
+    # --- shutdown ------------------------------------------------------------
+
+    async def aclose(self) -> None:
+        """Close everything in the reverse of the order it was built."""
+        await self._stack.aclose()

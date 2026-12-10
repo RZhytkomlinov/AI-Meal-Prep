@@ -16,15 +16,16 @@ The routing fixes in this file are the substance of the phase:
 
 from __future__ import annotations
 
-from functools import lru_cache
+from collections.abc import Callable
+from typing import Any
 
-from langchain.chat_models import init_chat_model
 from pydantic import BaseModel, Field
 
+from agent.llm import lazy_chat_model
 from agent.nodes.clarify import MAX_CLARIFICATIONS
 from agent.state import MealPlanState
 from config.logger import logger
-from config.settings import get_settings
+from config.settings import Settings
 
 
 class IntentClassification(BaseModel):
@@ -44,37 +45,39 @@ _ROUTER_PROMPT = """Classify the user's request into exactly one category:
 Request: {request_text}"""
 
 
-@lru_cache(maxsize=1)
-def _router_llm():
-    settings = get_settings()
-    return init_chat_model(
-        settings.llm.chat_model, temperature=settings.llm.router_temperature
-    ).with_structured_output(IntentClassification)
+def make_classify_intent_node(settings: Settings, llm: Callable[[], Any] | None = None):
+    """The intent classifier, bound to ``settings``. ``llm`` is a test seam."""
+    router_llm = llm or lazy_chat_model(
+        settings,
+        temperature=settings.llm.router_temperature,
+        structured_output=IntentClassification,
+    )
 
+    async def classify_intent_node(state: MealPlanState) -> dict:
+        try:
+            result: IntentClassification = await router_llm().ainvoke(
+                _ROUTER_PROMPT.format(request_text=state.get("request_text", ""))
+            )
+            intent = result.intent.strip().lower()
+        except Exception:
+            logger.exception("Intent classification failed; treating as a full week plan")
+            # Defaulting to the main path beats failing the run; the guard
+            # still protects the output either way.
+            intent = "full_week_plan"
 
-async def classify_intent_node(state: MealPlanState) -> dict:
-    try:
-        result: IntentClassification = await _router_llm().ainvoke(
-            _ROUTER_PROMPT.format(request_text=state.get("request_text", ""))
-        )
-        intent = result.intent.strip().lower()
-    except Exception:
-        logger.exception("Intent classification failed; treating as a full week plan")
-        # Defaulting to the main path beats failing the run; the guard still
-        # protects the output either way.
-        intent = "full_week_plan"
+        if intent not in VALID_INTENTS:
+            logger.warning("Unknown intent %r; treating as a full week plan", intent)
+            intent = "full_week_plan"
 
-    if intent not in VALID_INTENTS:
-        logger.warning("Unknown intent %r; treating as a full week plan", intent)
-        intent = "full_week_plan"
+        # Asking twice and still being unclear is worse than attempting the
+        # request, so the clarify loop is capped.
+        if intent == "clarify" and state.get("clarifications", 0) >= MAX_CLARIFICATIONS:
+            logger.info("Clarification limit reached; attempting the request as given")
+            intent = "full_week_plan"
 
-    # Asking twice and still being unclear is worse than attempting the
-    # request, so the clarify loop is capped.
-    if intent == "clarify" and state.get("clarifications", 0) >= MAX_CLARIFICATIONS:
-        logger.info("Clarification limit reached; attempting the request as given")
-        intent = "full_week_plan"
+        return {"intent": intent}
 
-    return {"intent": intent}
+    return classify_intent_node
 
 
 def route_by_intent(state: MealPlanState) -> str:
@@ -93,7 +96,7 @@ def route_after_clarify(state: MealPlanState) -> str:
     return "blocked" if state.get("blocked") else "classify_intent"
 
 
-def route_after_evaluation(state: MealPlanState) -> str:
+def route_after_evaluation(state: MealPlanState, settings: Settings) -> str:
     """Pass, retry the originating node, or fail closed.
 
     The crucial property: there is no path from a rejected plan to a returned
@@ -102,7 +105,7 @@ def route_after_evaluation(state: MealPlanState) -> str:
     if state.get("valid"):
         return "pass"
 
-    max_retries = get_settings().llm.max_plan_retries
+    max_retries = settings.llm.max_plan_retries
     if state.get("retries", 0) >= max_retries:
         logger.warning(
             "Guard still rejecting after %d attempt(s); failing closed",

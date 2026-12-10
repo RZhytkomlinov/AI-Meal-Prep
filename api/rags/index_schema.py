@@ -51,7 +51,8 @@ from azure.search.documents.indexes.models import (
     VectorSearchProfile,
 )
 
-from config.settings import SearchSettings, Settings, get_settings
+from config.logger import configure_logging
+from config.settings import SearchSettings, Settings
 
 HNSW_CONFIG_NAME = "recipes-hnsw"
 SCORING_PROFILE_NAME = "recipes-boost"
@@ -226,8 +227,7 @@ def build_scoring_profiles() -> list[ScoringProfile]:
     ]
 
 
-def build_index(settings: Settings | None = None) -> SearchIndex:
-    settings = settings or get_settings()
+def build_index(settings: Settings) -> SearchIndex:
     return SearchIndex(
         name=settings.search.index_name,
         fields=build_fields(settings),
@@ -238,8 +238,8 @@ def build_index(settings: Settings | None = None) -> SearchIndex:
     )
 
 
-def main() -> None:
-    settings = get_settings()
+def main(settings: Settings) -> None:
+    configure_logging(settings)
     if not settings.search.endpoint:
         raise SystemExit("SEARCH_ENDPOINT is not set")
 
@@ -262,4 +262,7 @@ def _default_credential():
 
 
 if __name__ == "__main__":
-    main()
+    from config.settings import get_settings
+
+    # Composition root: this process resolves its settings exactly once.
+    main(get_settings())

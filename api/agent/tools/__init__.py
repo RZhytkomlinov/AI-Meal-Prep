@@ -7,13 +7,16 @@ from typing import Any
 from langchain_core.tools import BaseTool
 
 from config.logger import logger
+from config.settings import Settings
 from mcp_client.client import get_mcp_tools as _get_mcp_tools
 
 __all__ = ["build_tools", "get_mcp_tools_for_user", "retriever_from_config", "user_id_from"]
 
 
-async def get_mcp_tools_for_user(server_names: list[str], *, user_id: str) -> list[BaseTool]:
-    return await _get_mcp_tools(server_names, user_id=user_id)
+async def get_mcp_tools_for_user(
+    settings: Settings, server_names: list[str], *, user_id: str
+) -> list[BaseTool]:
+    return await _get_mcp_tools(settings, server_names, user_id=user_id)
 
 
 def retriever_from_config(config: dict[str, Any] | None) -> Any:
@@ -40,6 +43,7 @@ def user_id_from(state: dict[str, Any], config: dict[str, Any] | None = None) ->
 
 
 async def build_tools(
+    settings: Settings,
     *,
     user_id: str,
     allergies: list[str] | None = None,
@@ -52,7 +56,7 @@ async def build_tools(
     the model must not be able to choose either.
     """
     tools: list[BaseTool] = []
-    tools.extend(await get_mcp_tools_for_user(["nutrition", "pantry"], user_id=user_id))
+    tools.extend(await get_mcp_tools_for_user(settings, ["nutrition", "pantry"], user_id=user_id))
 
     if retriever is not None:
         from agent.tools.recipe_search import build_recipe_search_tool

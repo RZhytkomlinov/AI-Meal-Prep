@@ -9,31 +9,28 @@ headers that are set before the model runs.
 
 from __future__ import annotations
 
-import inspect
-
 import pytest
 
 from mcp_client.client import TOKEN_HEADER, USER_HEADER, build_client, get_mcp_tools
 
 
-def test_no_pantry_tool_accepts_a_user_id_argument():
+async def test_no_pantry_tool_accepts_a_user_id_argument(settings):
     """The regression test for the access-control hole. If a user_id parameter
     ever reappears on one of these tools, the model can choose it again."""
-    from mcp_servers.pantry_server import main as pantry
+    from mcp_servers.pantry_server.main import create_server
 
-    for name in ("check_stock", "add_item", "deduct_used", "list_pantry"):
-        tool = getattr(pantry, name)
-        # FastMCP wraps the function; unwrap to the original where needed.
-        function = getattr(tool, "fn", None) or getattr(tool, "__wrapped__", tool)
-        parameters = set(inspect.signature(function).parameters)
+    tools = {tool.name: tool for tool in await create_server(settings).list_tools()}
+
+    assert set(tools) == {"check_stock", "add_item", "deduct_used", "list_pantry"}
+    for name, tool in tools.items():
+        parameters = set(tool.inputSchema.get("properties", {}))
         assert "user_id" not in parameters, f"{name} still takes user_id from the model"
 
 
 def test_identity_is_sent_as_a_header(settings, monkeypatch):
     monkeypatch.setattr(settings.mcp, "internal_token", "test-token")
-    monkeypatch.setattr("mcp_client.client.get_settings", lambda: settings)
 
-    client = build_client("42")
+    client = build_client(settings, "42")
     connections = getattr(client, "connections", None) or getattr(client, "_connections", {})
     headers = next(iter(connections.values()))["headers"]
 
@@ -43,9 +40,8 @@ def test_identity_is_sent_as_a_header(settings, monkeypatch):
 
 def test_the_token_header_is_omitted_when_unconfigured(settings, monkeypatch):
     monkeypatch.setattr(settings.mcp, "internal_token", "")
-    monkeypatch.setattr("mcp_client.client.get_settings", lambda: settings)
 
-    client = build_client("42")
+    client = build_client(settings, "42")
     connections = getattr(client, "connections", None) or getattr(client, "_connections", {})
     headers = next(iter(connections.values()))["headers"]
 
@@ -54,8 +50,7 @@ def test_the_token_header_is_omitted_when_unconfigured(settings, monkeypatch):
 
 
 def test_every_configured_server_gets_the_headers(settings, monkeypatch):
-    monkeypatch.setattr("mcp_client.client.get_settings", lambda: settings)
-    client = build_client("7")
+    client = build_client(settings, "7")
     connections = getattr(client, "connections", None) or getattr(client, "_connections", {})
 
     assert set(connections) == {"nutrition", "pantry", "grocery"}
@@ -64,22 +59,20 @@ def test_every_configured_server_gets_the_headers(settings, monkeypatch):
 
 
 async def test_an_unknown_server_name_is_a_programming_error(settings, monkeypatch):
-    monkeypatch.setattr("mcp_client.client.get_settings", lambda: settings)
     with pytest.raises(ValueError, match="Unknown MCP server"):
-        await get_mcp_tools(["pantyr"], user_id="1")
+        await get_mcp_tools(settings, ["pantyr"], user_id="1")
 
 
 async def test_an_unavailable_server_yields_no_tools_rather_than_failing(settings, monkeypatch):
     """One broken price lookup must not fail a whole plan."""
-    monkeypatch.setattr("mcp_client.client.get_settings", lambda: settings)
 
     class DeadClient:
         async def get_tools(self, server_name: str):
             raise ConnectionError("refused")
 
-    monkeypatch.setattr("mcp_client.client.build_client", lambda _user_id: DeadClient())
+    monkeypatch.setattr("mcp_client.client.build_client", lambda _settings, _user_id: DeadClient())
 
-    assert await get_mcp_tools(["grocery"], user_id="1") == []
+    assert await get_mcp_tools(settings, ["grocery"], user_id="1") == []
 
 
 # --- server-side identity checks -------------------------------------------
@@ -102,49 +95,46 @@ def test_server_reads_the_user_from_the_header(settings, monkeypatch):
     from mcp_servers.pantry_server import main as pantry
 
     monkeypatch.setattr(settings.mcp, "internal_token", "")
-    monkeypatch.setattr(pantry, "get_settings", lambda: settings)
 
     context = _FakeContext({"x-user-id": "99"})
-    assert pantry._caller_user_id(context) == "99"
+    assert pantry._caller_user_id(context, settings) == "99"
 
 
 def test_server_refuses_a_call_with_no_identity(settings, monkeypatch):
     from mcp_servers.pantry_server import main as pantry
 
     monkeypatch.setattr(settings.mcp, "internal_token", "")
-    monkeypatch.setattr(pantry, "get_settings", lambda: settings)
 
     with pytest.raises(pantry.NotAuthorised):
-        pantry._caller_user_id(_FakeContext({}))
+        pantry._caller_user_id(_FakeContext({}), settings)
 
 
 def test_server_refuses_a_bad_internal_token(settings, monkeypatch):
     from mcp_servers.pantry_server import main as pantry
 
     monkeypatch.setattr(settings.mcp, "internal_token", "correct-token")
-    monkeypatch.setattr(pantry, "get_settings", lambda: settings)
 
     with pytest.raises(pantry.NotAuthorised, match="internal token"):
-        pantry._caller_user_id(_FakeContext({"x-user-id": "1", "x-internal-token": "wrong"}))
+        pantry._caller_user_id(
+            _FakeContext({"x-user-id": "1", "x-internal-token": "wrong"}), settings
+        )
 
 
 def test_server_accepts_a_matching_internal_token(settings, monkeypatch):
     from mcp_servers.pantry_server import main as pantry
 
     monkeypatch.setattr(settings.mcp, "internal_token", "correct-token")
-    monkeypatch.setattr(pantry, "get_settings", lambda: settings)
 
     context = _FakeContext({"x-user-id": "5", "x-internal-token": "correct-token"})
-    assert pantry._caller_user_id(context) == "5"
+    assert pantry._caller_user_id(context, settings) == "5"
 
 
 def test_header_lookup_is_case_insensitive(settings, monkeypatch):
     from mcp_servers.pantry_server import main as pantry
 
     monkeypatch.setattr(settings.mcp, "internal_token", "")
-    monkeypatch.setattr(pantry, "get_settings", lambda: settings)
 
-    assert pantry._caller_user_id(_FakeContext({"X-User-Id": "3"})) == "3"
+    assert pantry._caller_user_id(_FakeContext({"X-User-Id": "3"}), settings) == "3"
 
 
 def test_no_http_request_means_no_identity(settings, monkeypatch):
@@ -153,7 +143,6 @@ def test_no_http_request_means_no_identity(settings, monkeypatch):
     from mcp_servers.pantry_server import main as pantry
 
     monkeypatch.setattr(settings.mcp, "internal_token", "")
-    monkeypatch.setattr(pantry, "get_settings", lambda: settings)
 
     with pytest.raises(pantry.NotAuthorised):
-        pantry._caller_user_id(_FakeContext(None))
+        pantry._caller_user_id(_FakeContext(None), settings)

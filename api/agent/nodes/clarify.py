@@ -12,15 +12,16 @@ than asked about again.
 
 from __future__ import annotations
 
-from functools import lru_cache
+from collections.abc import Callable
+from typing import Any
 
-from langchain.chat_models import init_chat_model
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
+from agent.llm import lazy_chat_model
 from agent.state import MealPlanState
 from config.logger import logger
-from config.settings import get_settings
+from config.settings import Settings
 
 MAX_CLARIFICATIONS = 2
 
@@ -46,58 +47,60 @@ What you already know about them:
 Do not ask about anything listed above - you already have it."""
 
 
-@lru_cache(maxsize=1)
-def _question_llm():
-    settings = get_settings()
-    return init_chat_model(
-        settings.llm.chat_model, temperature=settings.llm.router_temperature
-    ).with_structured_output(ClarifyingQuestion)
+def make_clarify_node(settings: Settings, llm: Callable[[], Any] | None = None):
+    """The clarify node, bound to ``settings``. ``llm`` is a test seam."""
+    question_llm = llm or lazy_chat_model(
+        settings,
+        temperature=settings.llm.router_temperature,
+        structured_output=ClarifyingQuestion,
+    )
 
+    async def clarify_node(state: MealPlanState) -> dict:
+        """Ask the user one question, then resume with their answer.
 
-async def clarify_node(state: MealPlanState) -> dict:
-    """Ask the user one question, then resume with their answer.
+        The interrupt hands control back to the API, which returns the question
+        to the client; ``Command(resume=...)`` brings the answer back here.
+        """
+        asked = state.get("clarifications", 0)
 
-    The interrupt hands control back to the API, which returns the question to
-    the client; ``Command(resume=...)`` brings the answer back here.
-    """
-    asked = state.get("clarifications", 0)
-
-    try:
-        result: ClarifyingQuestion = await _question_llm().ainvoke(
-            _PROMPT.format(
-                request_text=state.get("request_text", ""),
-                allergies=", ".join(state.get("allergies", [])) or "none",
-                preferences=state.get("preferences", []),
+        try:
+            result: ClarifyingQuestion = await question_llm().ainvoke(
+                _PROMPT.format(
+                    request_text=state.get("request_text", ""),
+                    allergies=", ".join(state.get("allergies", [])) or "none",
+                    preferences=state.get("preferences", []),
+                )
             )
-        )
-        question = result.question
-    except Exception:
-        logger.exception("Could not generate a clarifying question")
-        question = (
-            "Could you say a bit more about what you are after - how many days, "
-            "and any cuisines or ingredients you want included?"
-        )
+            question = result.question
+        except Exception:
+            logger.exception("Could not generate a clarifying question")
+            question = (
+                "Could you say a bit more about what you are after - how many days, "
+                "and any cuisines or ingredients you want included?"
+            )
 
-    answer = interrupt({"type": "clarification", "question": question})
+        answer = interrupt({"type": "clarification", "question": question})
 
-    # The answer arrives as whatever the API resumed with.
-    if isinstance(answer, dict):
-        text = str(answer.get("answer") or answer.get("text") or "").strip()
-    else:
-        text = str(answer or "").strip()
+        # The answer arrives as whatever the API resumed with.
+        if isinstance(answer, dict):
+            text = str(answer.get("answer") or answer.get("text") or "").strip()
+        else:
+            text = str(answer or "").strip()
 
-    if not text:
+        if not text:
+            return {
+                "clarifying_question": question,
+                "clarifications": asked + 1,
+                "blocked": True,
+                "blocked_reason": "No answer was given to the clarifying question.",
+            }
+
+        logger.info("Clarification received, re-classifying the request")
         return {
             "clarifying_question": question,
             "clarifications": asked + 1,
-            "blocked": True,
-            "blocked_reason": "No answer was given to the clarifying question.",
+            # Appended rather than replacing, so the original request is not lost.
+            "request_text": f"{state.get('request_text', '')}\n\nClarification: {text}",
         }
 
-    logger.info("Clarification received, re-classifying the request")
-    return {
-        "clarifying_question": question,
-        "clarifications": asked + 1,
-        # Appended rather than replacing, so the original request is not lost.
-        "request_text": f"{state.get('request_text', '')}\n\nClarification: {text}",
-    }
+    return clarify_node

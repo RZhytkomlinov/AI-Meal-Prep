@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 # Importing the package registers every model on Base.metadata.
 import models  # noqa: F401
-from config.settings import get_settings
+from config.settings import Settings, get_settings
 from config.sqlalchemy_config import AzureSQLTokenListener, build_azure_sql_url
 from models.base import Base
 
@@ -34,16 +34,15 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 target_metadata = Base.metadata
-_settings = get_settings()
 
 
-def _url() -> str:
-    return build_azure_sql_url(_settings.sql, use_sync=True).render_as_string(hide_password=False)
+def _url(settings: Settings) -> str:
+    return build_azure_sql_url(settings.sql, use_sync=True).render_as_string(hide_password=False)
 
 
-def run_migrations_offline() -> None:
+def run_migrations_offline(settings: Settings) -> None:
     context.configure(
-        url=_url(),
+        url=_url(settings),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -53,12 +52,12 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
-def run_migrations_online() -> None:
-    engine = create_engine(build_azure_sql_url(_settings.sql, use_sync=True))
+def run_migrations_online(settings: Settings) -> None:
+    engine = create_engine(build_azure_sql_url(settings.sql, use_sync=True))
 
     listener: AzureSQLTokenListener | None = None
-    if _settings.sql.use_mi:
-        listener = AzureSQLTokenListener(client_id=_settings.sql.mi_id)
+    if settings.sql.use_mi:
+        listener = AzureSQLTokenListener(client_id=settings.sql.mi_id)
         event.listen(engine, "do_connect", listener)
 
     try:
@@ -76,7 +75,8 @@ def run_migrations_online() -> None:
             listener.close()
 
 
+# Composition root: alembic is its own process, so it resolves settings once here.
 if context.is_offline_mode():
-    run_migrations_offline()
+    run_migrations_offline(get_settings())
 else:
-    run_migrations_online()
+    run_migrations_online(get_settings())

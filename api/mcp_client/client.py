@@ -25,7 +25,7 @@ from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from config.logger import logger
-from config.settings import get_settings
+from config.settings import Settings
 
 SERVER_NAMES = ("nutrition", "pantry", "grocery")
 
@@ -36,10 +36,8 @@ USER_HEADER = "X-User-Id"
 TOKEN_HEADER = "X-Internal-Token"  # noqa: S105
 
 
-def build_client(user_id: str) -> MultiServerMCPClient:
+def build_client(settings: Settings, user_id: str) -> MultiServerMCPClient:
     """One client scoped to one user."""
-    settings = get_settings()
-
     headers = {USER_HEADER: str(user_id)}
     if settings.mcp.internal_token:
         headers[TOKEN_HEADER] = settings.mcp.internal_token
@@ -63,7 +61,9 @@ def build_client(user_id: str) -> MultiServerMCPClient:
     )
 
 
-async def get_mcp_tools(server_names: list[str], *, user_id: str) -> list[BaseTool]:
+async def get_mcp_tools(
+    settings: Settings, server_names: list[str], *, user_id: str
+) -> list[BaseTool]:
     """Collect tools from the named servers, bound to one user.
 
     The first version filtered a single combined list by name prefix
@@ -75,7 +75,7 @@ async def get_mcp_tools(server_names: list[str], *, user_id: str) -> list[BaseTo
     A server that is unavailable contributes no tools and logs; one broken
     price lookup should not fail a whole plan.
     """
-    client = build_client(user_id)
+    client = build_client(settings, user_id)
     tools: list[BaseTool] = []
 
     for name in server_names:

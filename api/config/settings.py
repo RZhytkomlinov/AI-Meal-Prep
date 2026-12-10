@@ -21,7 +21,6 @@ Design notes
 from __future__ import annotations
 
 import os
-from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -29,12 +28,12 @@ from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-# API_ENV_FILE lets CI and the test suite point somewhere else (or at a path
-# that does not exist) so a developer's local .env cannot leak into a test run.
-ENV_FILE = Path(os.getenv("API_ENV_FILE", str(BASE_DIR / ".env")))
 
+# Deliberately no ``env_file`` here. A path baked into the class is import-time
+# state: it forces tests to set an environment variable before importing
+# anything. Instead, ``Settings.load(env_file)`` passes the file in explicitly,
+# and a bare ``Settings()`` reads the process environment only.
 _COMMON = SettingsConfigDict(
-    env_file=ENV_FILE,
     env_file_encoding="utf-8",
     extra="ignore",
 )
@@ -246,9 +245,28 @@ class Settings(BaseSettings):
     def is_local(self) -> bool:
         return self.app_env == "local"
 
+    @classmethod
+    def load(cls, env_file: Path | str | None = None) -> Settings:
+        """Build settings from the environment plus an optional dotenv file.
 
-@lru_cache
+        pydantic-settings only applies ``_env_file`` to the class it is called
+        on, so the per-service groups are given the same file explicitly.
+        Environment variables always win over the file. A file that does not
+        exist is ignored, which is how tests keep a developer's ``.env`` out.
+        """
+        groups = {
+            name: field.annotation(_env_file=env_file)
+            for name, field in cls.model_fields.items()
+            if isinstance(field.annotation, type) and issubclass(field.annotation, BaseSettings)
+        }
+        return cls(_env_file=env_file, **groups)
+
+
 def get_settings() -> Settings:
-    """Cached accessor. Use this (or the FastAPI dependency) rather than a
-    module-level instance, so tests can clear the cache and override env."""
-    return Settings()
+    """Resolve settings for a process entry point. Not for use anywhere else.
+
+    ``API_ENV_FILE`` points at a different dotenv file (CI, a one-off run); the
+    default is ``api/.env``. Everything below the entry point receives the
+    result as an argument or through ``get_app_settings``.
+    """
+    return Settings.load(os.getenv("API_ENV_FILE", str(BASE_DIR / ".env")))

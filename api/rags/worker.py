@@ -25,15 +25,16 @@ import signal
 
 from config.clients import AzureClients
 from config.database import Database
-from config.logger import get_logger
-from config.settings import Settings, get_settings
+from config.logger import configure_logging, get_logger
+from config.settings import Settings
 from cruds.recipe_document import RecipeDocumentCRUD
+from rags.embeddings import Embedder
+from rags.extraction import MetadataExtractor
 from rags.indexer import EmptyDocument, RecipeIndexer
 from rags.ingestion_queue import (
     IngestionMessage,
     QueueBackend,
     ReceivedMessage,
-    create_queue_backend,
 )
 from rags.parsers import ParseError, UnsupportedFileType
 
@@ -51,11 +52,19 @@ class IngestionWorker:
         clients: AzureClients,
         database: Database,
         settings: Settings,
+        embedder: Embedder | None = None,
+        extractor: MetadataExtractor | None = None,
+        indexer: RecipeIndexer | None = None,
     ) -> None:
         self.queue = queue
         self.clients = clients
         self.database = database
         self.settings = settings
+        self.embedder = embedder or Embedder(settings)
+        self.extractor = extractor or MetadataExtractor(settings)
+        # Built on first use: ``require_search`` raises if Search is not
+        # configured, which should fail a message, not the worker's startup.
+        self._indexer = indexer
         self._stop = asyncio.Event()
 
     def request_stop(self) -> None:
@@ -83,6 +92,17 @@ class IngestionWorker:
                 await self._handle(received)
 
         logger.info("Ingestion worker stopped")
+
+    def _get_indexer(self) -> RecipeIndexer:
+        if self._indexer is None:
+            self._indexer = RecipeIndexer(
+                self.clients.require_search(),
+                self.clients.require_blob_container(),
+                self.settings,
+                self.embedder,
+                self.extractor,
+            )
+        return self._indexer
 
     async def _sleep(self, seconds: float) -> None:
         """Sleep, but wake immediately on shutdown."""
@@ -122,11 +142,7 @@ class IngestionWorker:
 
             await crud.mark_processing(document.id)
 
-            indexer = RecipeIndexer(
-                self.clients.require_search(),
-                self.clients.require_blob_container(),
-                self.settings,
-            )
+            indexer = self._get_indexer()
 
             try:
                 result = await indexer.index_document(
@@ -168,16 +184,28 @@ async def enqueue(queue: QueueBackend, message: IngestionMessage) -> None:
     await queue.send(message)
 
 
-async def main() -> None:
+async def main(settings: Settings) -> None:
     """Standalone entry point: ``python -m rags.worker``."""
-    settings = get_settings()
+    from external_services import ExternalServices
+
+    configure_logging(settings)
     if not settings.sql.configured:
         raise SystemExit("Azure SQL is not configured; the worker needs it for status rows")
 
-    clients = await AzureClients.create(settings)
-    database = Database(settings.sql)
-    queue = await create_queue_backend(settings)
-    worker = IngestionWorker(queue=queue, clients=clients, database=database, settings=settings)
+    # Clients, models, database and queue; no graph, no auth, no in-process worker.
+    external = await ExternalServices.create(settings, only={"database", "queue"})
+    if external.database is None or external.ingestion_queue is None:
+        await external.aclose()
+        raise SystemExit("The worker needs Azure SQL and a configured ingestion queue")
+
+    worker = IngestionWorker(
+        queue=external.ingestion_queue,
+        clients=external.clients,
+        database=external.database,
+        settings=settings,
+        embedder=external.embedder,
+        extractor=external.extractor,
+    )
 
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -188,11 +216,12 @@ async def main() -> None:
     try:
         await worker.run()
     finally:
-        await queue.aclose()
-        await clients.aclose()
-        await database.dispose()
+        await external.aclose()
 
 
 if __name__ == "__main__":
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(main())
+        from config.settings import get_settings
+
+        # Composition root: the one place this process resolves its settings.
+        asyncio.run(main(get_settings()))

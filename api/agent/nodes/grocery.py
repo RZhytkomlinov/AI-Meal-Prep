@@ -23,51 +23,62 @@ from langgraph.types import interrupt
 from agent.models import GroceryItem, GroceryList
 from agent.state import MealPlanState
 from config.logger import logger
+from config.settings import Settings
 
 
-async def build_grocery_list_node(
-    state: MealPlanState, config: dict[str, Any] | None = None
-) -> dict:
-    """Price the ingredients that are not already in the pantry."""
-    pending = state.get("pending_ingredients") or []
-    already = (state.get("grocery_list") or {}).get("already_in_pantry", [])
+def make_build_grocery_list_node(settings: Settings):
+    """The grocery-list node, bound to ``settings`` (for the MCP client)."""
 
-    if not pending:
-        logger.info("Nothing to buy: every ingredient is already in the pantry")
+    async def build_grocery_list_node(
+        state: MealPlanState, config: dict[str, Any] | None = None
+    ) -> dict:
+        """Price the ingredients that are not already in the pantry."""
+        pending = state.get("pending_ingredients") or []
+        already = (state.get("grocery_list") or {}).get("already_in_pantry", [])
+
+        if not pending:
+            logger.info("Nothing to buy: every ingredient is already in the pantry")
+            return {
+                "grocery_list": GroceryList.priced([], already_in_pantry=already).model_dump(),
+                "estimated_cost": 0.0,
+                "grocery_review_status": "pending",
+            }
+
+        prices = await _price_items(
+            settings, [str(item.get("name", "")) for item in pending], state, config
+        )
+
+        items = [
+            GroceryItem(
+                name=str(entry.get("name", "")),
+                quantity=entry.get("quantity"),
+                unit=entry.get("unit"),
+                estimated_price=prices.get(str(entry.get("name", ""))),
+                used_in=list(entry.get("used_in") or []),
+            )
+            for entry in pending
+            if str(entry.get("name", "")).strip()
+        ]
+
+        grocery_list = GroceryList.priced(items, already_in_pantry=already)
+        logger.info(
+            "Grocery list: %d item(s), estimated %.2f", len(items), grocery_list.estimated_total
+        )
+
         return {
-            "grocery_list": GroceryList.priced([], already_in_pantry=already).model_dump(),
-            "estimated_cost": 0.0,
+            "grocery_list": grocery_list.model_dump(),
+            "estimated_cost": grocery_list.estimated_total,
             "grocery_review_status": "pending",
         }
 
-    prices = await _price_items([str(item.get("name", "")) for item in pending], state, config)
-
-    items = [
-        GroceryItem(
-            name=str(entry.get("name", "")),
-            quantity=entry.get("quantity"),
-            unit=entry.get("unit"),
-            estimated_price=prices.get(str(entry.get("name", ""))),
-            used_in=list(entry.get("used_in") or []),
-        )
-        for entry in pending
-        if str(entry.get("name", "")).strip()
-    ]
-
-    grocery_list = GroceryList.priced(items, already_in_pantry=already)
-    logger.info(
-        "Grocery list: %d item(s), estimated %.2f", len(items), grocery_list.estimated_total
-    )
-
-    return {
-        "grocery_list": grocery_list.model_dump(),
-        "estimated_cost": grocery_list.estimated_total,
-        "grocery_review_status": "pending",
-    }
+    return build_grocery_list_node
 
 
 async def _price_items(
-    names: list[str], state: MealPlanState, config: dict[str, Any] | None = None
+    settings: Settings,
+    names: list[str],
+    state: MealPlanState,
+    config: dict[str, Any] | None = None,
 ) -> dict[str, float]:
     """Look up prices via the grocery MCP server.
 
@@ -77,7 +88,9 @@ async def _price_items(
     from agent.tools import get_mcp_tools_for_user, user_id_from
 
     try:
-        tools = await get_mcp_tools_for_user(["grocery"], user_id=user_id_from(state, config))
+        tools = await get_mcp_tools_for_user(
+            settings, ["grocery"], user_id=user_id_from(state, config)
+        )
         price_tool = next((tool for tool in tools if tool.name == "get_price"), None)
     except Exception:
         logger.exception("Could not load the grocery MCP tools; continuing unpriced")

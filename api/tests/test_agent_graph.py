@@ -57,10 +57,10 @@ def _plan(*ingredient_sets: list[str]) -> dict:
 # --- the two Phase 1 defects, now fixed ------------------------------------
 
 
-def test_exhausted_retries_must_not_ship_an_unsafe_plan():
+def test_exhausted_retries_must_not_ship_an_unsafe_plan(settings):
     """Previously returned "pass" once the retry budget ran out, releasing a
     plan the guard had just rejected. The worst behaviour in the system."""
-    decision = route_after_evaluation({"valid": False, "retries": 99})
+    decision = route_after_evaluation({"valid": False, "retries": 99}, settings)
     assert decision != "pass"
     assert decision == "blocked"
 
@@ -80,23 +80,25 @@ def test_allergen_matching_should_not_be_substring_based():
 # --- graph shape -----------------------------------------------------------
 
 
-def test_graph_compiles_with_expected_nodes():
+def test_graph_compiles_with_expected_nodes(settings):
     from agent.graph import build_graph
 
-    graph = build_graph()
+    graph = build_graph(settings)
     assert EXPECTED_NODES <= set(graph.get_graph().nodes)
 
 
-def test_there_is_no_path_from_the_guard_straight_to_a_grocery_list():
+def test_there_is_no_path_from_the_guard_straight_to_a_grocery_list(settings):
     """The guard's outcomes are: proceed, retry, or block. Nothing else."""
     from agent.graph import build_workflow
 
-    build_workflow()  # raises if an edge references a missing node
+    build_workflow(settings)  # raises if an edge references a missing node
     outcomes = {
-        route_after_evaluation({"valid": True}),
-        route_after_evaluation({"valid": False, "retries": 0}),
-        route_after_evaluation({"valid": False, "retries": 0, "origin_node": "swap_meal"}),
-        route_after_evaluation({"valid": False, "retries": 99}),
+        route_after_evaluation({"valid": True}, settings),
+        route_after_evaluation({"valid": False, "retries": 0}, settings),
+        route_after_evaluation(
+            {"valid": False, "retries": 0, "origin_node": "swap_meal"}, settings
+        ),
+        route_after_evaluation({"valid": False, "retries": 99}, settings),
     }
     assert outcomes == {"pass", "retry_generate", "retry_swap", "blocked"}
 
@@ -194,19 +196,21 @@ def test_blocked_reason_is_readable_with_no_violations_recorded():
 # --- routing ----------------------------------------------------------------
 
 
-def test_valid_plan_proceeds():
-    assert route_after_evaluation({"valid": True, "retries": 1}) == "pass"
+def test_valid_plan_proceeds(settings):
+    assert route_after_evaluation({"valid": True, "retries": 1}, settings) == "pass"
 
 
-def test_retry_returns_to_the_node_that_produced_the_plan():
+def test_retry_returns_to_the_node_that_produced_the_plan(settings):
     """A failed single-meal swap used to regenerate the whole week."""
-    assert route_after_evaluation({"valid": False, "retries": 1}) == "retry_generate"
+    assert route_after_evaluation({"valid": False, "retries": 1}, settings) == "retry_generate"
     assert (
-        route_after_evaluation({"valid": False, "retries": 1, "origin_node": "swap_meal"})
+        route_after_evaluation({"valid": False, "retries": 1, "origin_node": "swap_meal"}, settings)
         == "retry_swap"
     )
     assert (
-        route_after_evaluation({"valid": False, "retries": 1, "origin_node": "generate_plan"})
+        route_after_evaluation(
+            {"valid": False, "retries": 1, "origin_node": "generate_plan"}, settings
+        )
         == "retry_generate"
     )
 

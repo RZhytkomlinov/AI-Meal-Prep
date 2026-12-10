@@ -59,10 +59,14 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
 - **One settings object.** `config/settings.py` composes per-service groups.
-  Read it through `get_settings()` or the `get_app_settings` dependency -
+  Read it through the `get_app_settings` dependency (or take a `Settings`
+  argument) - `get_settings()` is called only at process entry points
+  (`main.py`, `rags.worker`, the MCP servers' `__main__`, alembic, the CLIs) -
   never a module-level `settings = Settings()`.
 - **No clients at import time.** Everything long-lived is built in
-  `app_lifespan.py` and reached through a dependency. Import-time clients were
+  `ExternalServices.create(settings)` (`external_services.py`, the one composition
+  root, shared by the API lifespan, the worker and the eval CLI) and reached
+  through a dependency in `dependencies/`. Import-time clients were
   the original sin here: they made tests need live Azure and leaked
   connections.
 - **Async SDKs only.** Use `azure.*.aio` clients. A synchronous Azure call in

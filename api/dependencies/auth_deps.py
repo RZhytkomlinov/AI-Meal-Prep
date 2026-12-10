@@ -14,8 +14,6 @@ Fixes over the first version:
 
 from __future__ import annotations
 
-from functools import lru_cache
-
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -23,8 +21,9 @@ from jwt import PyJWKClient
 
 from config.logger import logger
 from config.settings import EntraSettings, Settings
-from dependencies.db_deps import get_app_settings
+from dependencies.db_deps import get_app_settings, get_external
 from dependencies.service_deps import get_user_service
+from external_services import ExternalServices
 from models.user import User
 from services.user import UserService
 
@@ -35,13 +34,14 @@ _bearer = HTTPBearer(auto_error=True)
 _ALGORITHMS = ["RS256"]
 
 
-@lru_cache(maxsize=4)
-def _jwk_client(jwks_url: str) -> PyJWKClient:
-    """One JWKS client per tenant, caching signing keys in memory."""
-    return PyJWKClient(jwks_url, cache_keys=True, lifespan=3600)
+def get_jwk_client(external: ExternalServices = Depends(get_external)) -> PyJWKClient:
+    """The tenant's JWKS client, built once in ``ExternalServices``."""
+    if external.jwk_client is None:
+        raise RuntimeError("JWKS client not initialised; check the application lifespan")
+    return external.jwk_client
 
 
-def verify_token(token: str, entra: EntraSettings) -> dict:
+def verify_token(token: str, entra: EntraSettings, jwk_client: PyJWKClient) -> dict:
     """Validate signature, audience, issuer and expiry. Raises 401 on failure."""
     if not entra.client_id:
         # Configuration error, not the caller's fault.
@@ -52,7 +52,7 @@ def verify_token(token: str, entra: EntraSettings) -> dict:
         )
 
     try:
-        signing_key = _jwk_client(entra.jwks_url).get_signing_key_from_jwt(token).key
+        signing_key = jwk_client.get_signing_key_from_jwt(token).key
         return jwt.decode(
             token,
             signing_key,
@@ -80,6 +80,7 @@ def verify_token(token: str, entra: EntraSettings) -> dict:
 def get_token_claims(
     credentials: HTTPAuthorizationCredentials = Depends(_bearer),
     settings: Settings = Depends(get_app_settings),
+    jwk_client: PyJWKClient = Depends(get_jwk_client),
 ) -> dict:
     """Validated claims, with no database in the dependency graph.
 
@@ -90,7 +91,7 @@ def get_token_claims(
     ``get_current_user`` instead meant every unauthenticated request still
     opened a database transaction first.
     """
-    return verify_token(credentials.credentials, settings.entra)
+    return verify_token(credentials.credentials, settings.entra, jwk_client)
 
 
 async def get_current_user(

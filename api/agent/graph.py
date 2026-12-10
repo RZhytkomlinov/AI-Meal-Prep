@@ -40,41 +40,48 @@ with a module-level ``MemorySaver`` is what made the first version untestable.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 from langgraph.graph import END, StateGraph
 
-from agent.nodes.clarify import clarify_node
+from agent.nodes.clarify import make_clarify_node
 from agent.nodes.evaluate import blocked_node, evaluate_plan_node
-from agent.nodes.generate import generate_plan_node, swap_meal_node
+from agent.nodes.generate import make_plan_nodes
 from agent.nodes.grocery import (
-    build_grocery_list_node,
     finalize_node,
+    make_build_grocery_list_node,
     review_grocery_list_node,
 )
 from agent.nodes.ingredients import extract_ingredients_node
 from agent.nodes.router import (
-    classify_intent_node,
+    make_classify_intent_node,
     route_after_clarify,
     route_after_evaluation,
     route_after_human_review,
     route_by_intent,
 )
 from agent.state import MealPlanState
+from config.settings import Settings
 
 
-def build_workflow() -> StateGraph:
-    """The uncompiled graph, so tests can inspect its shape."""
+def build_workflow(settings: Settings) -> StateGraph:
+    """The uncompiled graph, so tests can inspect its shape.
+
+    ``settings`` is injected into every node that needs it, so nothing in the
+    graph reaches for global configuration.
+    """
     workflow = StateGraph(MealPlanState)
+    generate_plan_node, swap_meal_node = make_plan_nodes(settings)
 
-    workflow.add_node("classify_intent", classify_intent_node)
-    workflow.add_node("clarify", clarify_node)
+    workflow.add_node("classify_intent", make_classify_intent_node(settings))
+    workflow.add_node("clarify", make_clarify_node(settings))
     workflow.add_node("generate_plan", generate_plan_node)
     workflow.add_node("swap_meal", swap_meal_node)
     workflow.add_node("evaluate_plan", evaluate_plan_node)
     workflow.add_node("blocked", blocked_node)
     workflow.add_node("extract_ingredients", extract_ingredients_node)
-    workflow.add_node("build_grocery_list", build_grocery_list_node)
+    workflow.add_node("build_grocery_list", make_build_grocery_list_node(settings))
     workflow.add_node("review_grocery_list", review_grocery_list_node)
     workflow.add_node("finalize", finalize_node)
 
@@ -107,7 +114,7 @@ def build_workflow() -> StateGraph:
     workflow.add_edge("swap_meal", "evaluate_plan")
     workflow.add_conditional_edges(
         "evaluate_plan",
-        route_after_evaluation,
+        partial(route_after_evaluation, settings=settings),
         {
             "retry_generate": "generate_plan",
             "retry_swap": "swap_meal",
@@ -132,7 +139,7 @@ def build_workflow() -> StateGraph:
     return workflow
 
 
-def build_graph(checkpointer: Any = None, store: Any = None):
+def build_graph(settings: Settings, checkpointer: Any = None, store: Any = None):
     """Compile the graph with the persistence it should use.
 
     A checkpointer is not optional in practice: without one, the
@@ -144,4 +151,4 @@ def build_graph(checkpointer: Any = None, store: Any = None):
 
         checkpointer = InMemorySaver()
 
-    return build_workflow().compile(checkpointer=checkpointer, store=store)
+    return build_workflow(settings).compile(checkpointer=checkpointer, store=store)
