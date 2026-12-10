@@ -111,6 +111,9 @@ class PantryStore:
         except CosmosResourceNotFoundError:
             return {"id": "current", "user_id": user_id, "items": []}
 
+    def attach(self, container: ContainerProxy) -> None:
+        self._container = container
+
     async def save(self, document: dict[str, Any]) -> None:
         await self.container.upsert_item(document)
 
@@ -123,26 +126,7 @@ def create_server(settings: Settings, store: PantryStore | None = None) -> FastM
     free of anything but the tool's own arguments.
     """
     pantry = store or PantryStore()
-
-    @asynccontextmanager
-    async def lifespan(_server: FastMCP) -> AsyncIterator[None]:
-        if store is not None:
-            yield
-            return
-
-        # Cosmos client and credential come from the same factory as the API's,
-        # so there is one way to authenticate and one place that closes it.
-        clients = await AzureClients.create(settings)
-        try:
-            if clients.cosmos_db is not None:
-                pantry._container = clients.cosmos_db.get_container_client("pantry")
-            else:
-                logger.warning("COSMOS_ENDPOINT is not set; pantry calls will report an error")
-            yield
-        finally:
-            await clients.aclose()
-
-    mcp = FastMCP("pantry-server", stateless_http=True, lifespan=lifespan)
+    mcp = FastMCP("pantry-server", stateless_http=True)
 
     @mcp.tool()
     async def check_stock(item: str, ctx: Context) -> bool:
@@ -237,10 +221,30 @@ def create_server(settings: Settings, store: PantryStore | None = None) -> FastM
     return mcp
 
 
+@asynccontextmanager
+async def pantry_scope(settings: Settings, store: PantryStore) -> AsyncIterator[None]:
+    """Open the Cosmos client for the life of the process and close it after.
+
+    Uses the same factory as the API, so there is one way to authenticate and
+    one place that closes it.
+    """
+    clients = await AzureClients.create(settings)
+    try:
+        if clients.cosmos_db is not None:
+            store.attach(clients.cosmos_db.get_container_client("pantry"))
+        else:
+            logger.warning("COSMOS_ENDPOINT is not set; pantry calls will report an error")
+        yield
+    finally:
+        await clients.aclose()
+
+
 if __name__ == "__main__":
     from config.settings import get_settings
+    from mcp_servers.runtime import serve
 
     # Composition root: this process resolves its settings exactly once.
     settings = get_settings()
     configure_logging(settings)
-    create_server(settings).run(transport="streamable-http")
+    pantry_store = PantryStore()
+    serve(create_server(settings, pantry_store), pantry_scope(settings, pantry_store))

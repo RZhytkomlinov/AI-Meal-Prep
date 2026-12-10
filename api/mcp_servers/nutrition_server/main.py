@@ -11,9 +11,6 @@ source, and the placeholder sat in version control looking like a secret.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
-
 import httpx
 from mcp.server.fastmcp import FastMCP
 
@@ -26,25 +23,14 @@ USDA_SEARCH_URL = "https://api.nal.usda.gov/fdc/v1/foods/search"
 REQUEST_TIMEOUT = 10.0
 
 
-def create_server(settings: Settings, http_client: httpx.AsyncClient | None = None) -> FastMCP:
+def create_server(settings: Settings, http_client: httpx.AsyncClient) -> FastMCP:
     """Build the nutrition tool server from explicit settings.
 
-    One ``httpx.AsyncClient`` is shared by every call, so connections to USDA
-    are pooled. Pass ``http_client`` to inject a fake in tests; a client made
-    here is closed when the server shuts down.
+    ``http_client`` is shared by every call, so connections to USDA are pooled.
+    The caller owns it and closes it; see ``__main__``.
     """
-    owns_client = http_client is None
-    client = http_client or httpx.AsyncClient(timeout=REQUEST_TIMEOUT)
-
-    @asynccontextmanager
-    async def lifespan(_server: FastMCP) -> AsyncIterator[None]:
-        try:
-            yield
-        finally:
-            if owns_client:
-                await client.aclose()
-
-    mcp = FastMCP("nutrition-server", stateless_http=True, lifespan=lifespan)
+    client = http_client
+    mcp = FastMCP("nutrition-server", stateless_http=True)
 
     @mcp.tool()
     async def nutrition_lookup(food_name: str) -> dict:
@@ -94,9 +80,21 @@ def create_server(settings: Settings, http_client: httpx.AsyncClient | None = No
 
 
 if __name__ == "__main__":
+    from contextlib import asynccontextmanager
+
     from config.settings import get_settings
+    from mcp_servers.runtime import serve
 
     # Composition root: this process resolves its settings exactly once.
     settings = get_settings()
     configure_logging(settings)
-    create_server(settings).run(transport="streamable-http")
+    http_client = httpx.AsyncClient(timeout=REQUEST_TIMEOUT)
+
+    @asynccontextmanager
+    async def scope():
+        try:
+            yield
+        finally:
+            await http_client.aclose()
+
+    serve(create_server(settings, http_client), scope())
