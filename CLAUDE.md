@@ -155,7 +155,7 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - **The retriever travels in run config, not state.** State is checkpointed
   and a live search client is not serialisable.
 - **Nodes take `(state, config)`** where they need the config; the graph is
-  compiled by `build_graph(checkpointer, store)` so tests can use in-memory
+  compiled by `build_graph(settings, checkpointer, store)` so tests can use in-memory
   persistence.
 
 ## State of play

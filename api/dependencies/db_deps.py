@@ -29,7 +29,7 @@ def get_external(request: Request) -> ExternalServices:
     """The container built in the application lifespan."""
     external: ExternalServices | None = getattr(request.app.state, "external", None)
     if external is None:
-        raise RuntimeError("Resources not initialised; check the application lifespan")
+        raise RuntimeError("External services not initialised; check the application lifespan")
     return external
 
 
