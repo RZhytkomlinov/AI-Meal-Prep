@@ -12,7 +12,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app_lifespan import lifespan
-from config.settings import get_settings
+from config.logger import configure_logging
+from config.settings import Settings, get_settings
 from routers import agent, auth, health, rag, user
 
 DESCRIPTION = """
@@ -27,9 +28,9 @@ Meal-planning API.
 """
 
 
-def create_app() -> FastAPI:
-    settings = get_settings()
-
+def create_app(settings: Settings) -> FastAPI:
+    """Build the app from explicit settings; nothing here reads the environment."""
+    configure_logging(settings)
     app = FastAPI(
         title="AI Meal Planner API",
         description=DESCRIPTION,
@@ -40,6 +41,9 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url="/openapi.json" if settings.app_env != "prod" else None,
     )
+
+    # Reached by every dependency through ``get_app_settings``.
+    app.state.settings = settings
 
     app.add_middleware(
         CORSMiddleware,
@@ -58,4 +62,5 @@ def create_app() -> FastAPI:
     return app
 
 
-app = create_app()
+# Composition root: the single place the process resolves its settings.
+app = create_app(get_settings())

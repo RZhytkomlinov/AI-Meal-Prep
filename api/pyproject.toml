@@ -16,11 +16,17 @@ dependencies = [
     "fastapi[standard]>=0.139.0",
     "httpx>=0.28.1",
     "langchain>=1.3.16",
-    "langchain-mcp-adapters>=0.3.1",
+    # LangGraph persistence: CosmosDBSaver for checkpoints, CosmosDBStore for
+    # cross-run memory. Both fall back to DefaultAzureCredential without a key.
+    "langchain-azure-cosmosdb>=1.0.0",
+    "langchain-mcp-adapters>=0.3.2",
     "langchain-openai>=1.6.0",
     "langchain-text-splitters>=1.1.2",
     "langgraph>=1.2.11",
-    "mcp>=2.1.0",
+    # Hold on the 1.x line. mcp 2.0 moved RequestContext out of
+    # mcp.shared.context and dropped mcp.server.fastmcp; langchain-mcp-adapters
+    # requires <2.0.0 and the three tool servers import FastMCP from there.
+    "mcp>=1.24.0,<2.0.0",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.15.0",
     "pyjwt>=2.13.0",
@@ -29,6 +35,9 @@ dependencies = [
     # upgrade path for scanned pages; see rags/parsers.py.
     "pypdf>=5.1.0",
     "python-docx>=1.1.2",
+    # Imported directly by routers/agent.py for SSE; already present
+    # transitively, declared so it cannot vanish on a resolve.
+    "sse-starlette>=2.1.0",
     "sqlalchemy>=2.0.51",
     "tenacity>=9.0.0",
 ]
@@ -36,6 +45,12 @@ dependencies = [
 [dependency-groups]
 dev = [
     "aiosqlite>=0.20.0",
+    # anyio is a transitive dependency (starlette, httpx), but its pytest
+    # plugin is auto-loaded via the pytest11 entry point, and before 4.15.0 it
+    # imports _pytest.python.CallSpec2 - which pytest 9.2 renamed to CallSpec.
+    # With filterwarnings=error below, that warning aborts the whole session
+    # during plugin loading, before a single test runs. Floored here.
+    "anyio>=4.16.0",
     "mypy>=1.14.0",
     "pre-commit>=4.0.0",
     "pytest>=8.3.0",
@@ -122,7 +137,19 @@ addopts = "-q --strict-markers --strict-config"
 markers = [
     "integration: needs live Azure resources; deselect with -m 'not integration'",
 ]
-filterwarnings = ["error::DeprecationWarning"]
+filterwarnings = [
+    "error::DeprecationWarning",
+    # Belt and braces for the anyio floor above: if someone's environment
+    # resolves anyio < 4.15, this keeps its plugin loadable instead of killing
+    # the run. Bound to that one module and message, so every other
+    # DeprecationWarning is still an error. Inert on anyio >= 4.15.
+    "default:.*CallSpec2 has been renamed.*:DeprecationWarning:anyio.pytest_plugin",
+    # Starlette's testclient still annotates against anyio.abc.BlockingPortal,
+    # which anyio 4.16 turned into a deprecated lazy alias. Nothing we can fix
+    # from here, and it fires at import time, so it would kill collection.
+    # Bound to that one alias message; every other DeprecationWarning is an error.
+    "default:The anyio\\.abc\\.[A-Za-z]+ alias is deprecated:DeprecationWarning",
+]
 
 [tool.coverage.run]
 source = ["."]

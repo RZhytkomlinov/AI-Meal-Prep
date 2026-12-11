@@ -22,6 +22,7 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   alembic/            migrations
   tests/              pytest; no Azure needed
 simple_ui/            Vite + React + MSAL sign-in
+terraform/            persistent/ and ephemeral/ layers; see its README
 docs/                 architecture notes, Azure inventory, ADRs
 ```
 
@@ -58,10 +59,18 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
 - **One settings object.** `config/settings.py` composes per-service groups.
-  Read it through `get_settings()` or the `get_app_settings` dependency -
+  Read it through the `get_app_settings` dependency (or take a `Settings`
+  argument) - `get_settings()` is called only at process entry points
+  (`main.py`, `rags.worker`, the MCP servers' `__main__`, alembic, the CLIs) -
   never a module-level `settings = Settings()`.
 - **No clients at import time.** Everything long-lived is built in
-  `app_lifespan.py` and reached through a dependency. Import-time clients were
+  `ExternalServices.create(settings)` (`external_services.py`, the one composition
+  root, shared by the API lifespan, the worker and the eval CLI) and reached
+  through a dependency in `dependencies/`. A process asks only for what it uses:
+  `create(settings, only={"cosmos"})` for the pantry server, `{"search", "blob"}`
+  for the eval CLI. MCP servers are served with `mcp_servers.runtime.serve` on
+  the caller's loop, never `FastMCP(lifespan=...)` (it runs per request when
+  stateless). Import-time clients were
   the original sin here: they made tests need live Azure and leaked
   connections.
 - **Async SDKs only.** Use `azure.*.aio` clients. A synchronous Azure call in
@@ -80,6 +89,25 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
   `API_ENV_FILE` at a nonexistent path so a local `.env` cannot leak in.
+
+## Infrastructure
+
+- **Two Terraform layers, split by idle cost.** `terraform/persistent/` holds
+  everything that is consumption-billed or holds data: Blob, Cosmos
+  (serverless), Azure SQL (serverless, auto-pausing), the Azure OpenAI
+  account and its two deployments, Log Analytics, App Insights, and every
+  data-plane role assignment. `terraform/ephemeral/` holds Azure AI Search
+  and nothing else, because it is the only resource with a fixed hourly
+  charge worth avoiding. Apply it before a test session, destroy it after.
+- **`name_suffix` is a variable, never generated.** Globally-unique names need
+  a suffix, but the ephemeral layer's state is discarded on every teardown, so
+  a `random_string` would come back different and change `SEARCH_ENDPOINT`.
+  The same value must appear in both layers' tfvars.
+- **Search needs two roles, not one.** `Search Index Data Contributor` writes
+  documents but cannot create an index, so `rags.index_schema` 403s with it
+  alone. `Search Service Contributor` covers index management.
+- A teardown destroys the index and its documents. Rebuild with
+  `python -m rags.index_schema` then `--ingest`; `.env` does not change.
 
 ## Retrieval notes
 
@@ -104,22 +132,91 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - Semantic reranking needs the Basic tier or higher. It is off by default and
   the retriever falls back automatically if the service refuses it.
 
+## Agent notes
+
+- **The guard fails closed.** `route_after_evaluation` has exactly four
+  outcomes: `pass`, `retry_generate`, `retry_swap`, `blocked`. There is no
+  path from a rejected plan to a returned plan. If you add an outcome, add it
+  to `test_there_is_no_path_from_the_guard_straight_to_a_grocery_list` too.
+- **`blocked_node` clears the plan.** A client that ignores the status field
+  must not be able to render an unsafe plan, so the payload carries a reason
+  and no `week_plan`.
+- **Hard constraints are read in the router, from SQL.** Never take allergies
+  from a request body; a client must not be able to omit one.
+- **The model never supplies identity.** MCP tools take no `user_id`
+  argument - it arrives as the `X-User-Id` header, set when the API builds its
+  client. `test_no_pantry_tool_accepts_a_user_id_argument` is the regression
+  test; keep it passing. The servers must stay `stateless_http=True`, or a
+  tool call can observe the first request's context in a session and get the
+  wrong user.
+- **Plans are typed.** `agent/models.py` is the contract. Ingredient
+  extraction, allergen checking and grocery aggregation are data operations
+  on it, not string handling.
+- **The retriever travels in run config, not state.** State is checkpointed
+  and a live search client is not serialisable.
+- **Nodes take `(state, config)`** where they need the config; the graph is
+  compiled by `build_graph(settings, checkpointer, store)` so tests can use in-memory
+  persistence.
+
 ## State of play
 
-Phase 0 (foundation) and Phase 1 (retrieval) are done.
+Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
+Phases 3 (tracing, safety, evals) and 4 (deploy, IaC, CI) are not started.
+`docs/implementation-plan.md` has the per-phase detail.
 
-Known-wrong behaviour, deliberately left with failing tests that describe it
-(`tests/test_agent_graph.py`, marked `xfail(strict=True)`):
+### The one thing to know first
 
-1. The allergen guard **fails open** - after `LLM_MAX_PLAN_RETRIES` it returns
-   `"pass"` and ships a plan it just rejected. It must fail closed.
-2. Allergen matching is substring-based: `"nut"` matches coconut and nutmeg,
-   and `"peanut"` misses satay. It needs a normalised taxonomy.
+**The suite now runs: 326 passed, `ruff check` and `ruff format` clean.** Up
+to this point none of the code had ever been executed - all three phases were
+written and checked statically only - so the first real run was the
+highest-priority task. It found five things:
 
-Other open items are marked `FIXME(phase-2)` in `agent/`. The grocery node
-still reads a `_pending_ingredients` key that nothing populates, the plan is
-unstructured LLM text rather than a validated model, and
-`agent/checkpointer.py` is a hand-rolled Cosmos saver that should be replaced
-by the one in `langchain-azure-ai`.
+- Two dependency problems. `mcp` 2.0 moved `RequestContext` out of
+  `mcp.shared.context` and dropped `mcp.server.fastmcp`, which broke both
+  `langchain-mcp-adapters` and the three tool servers; `mcp` is now pinned to
+  `>=1.24.0,<2.0.0`. Starlette's testclient annotates against the deprecated
+  `anyio.abc.BlockingPortal` alias, which `filterwarnings = error` turned into
+  a collection failure, so there is now a narrow `default:` filter for that
+  one message.
+- Three bugs. A negative allergen term only cleared its own word, so
+  "buckwheat flour" was flagged as gluten by the bare "flour"; a negative now
+  swallows the positive aliases that qualify it. `parse_text` tried `utf-8`
+  before `utf-8-sig`, so a BOM survived into the first recipe title. And
+  `get_current_user` validated the token in its own body, which meant FastAPI
+  opened a database session for every unauthenticated request before
+  rejecting it - token validation moved out into `get_token_claims`.
 
-See `docs/implementation-plan.md` for the phase plan.
+`mypy` is **not** clean: 50 errors, mostly in `tests/`, plus
+`user_id_from(state)` being passed a `MealPlanState` where it wants a dict.
+Only module resolution was ever verified. Worth a pass of its own.
+
+### Known-uncertain spots, roughly by risk
+
+1. `agent/persistence.py` - `langchain-azure-cosmosdb`'s `CosmosDBSaver`
+   signature came from its docs. `AsyncCosmosDBStore`'s constructor could not
+   be confirmed, so the code tries `from_conn_info`, then the plain
+   constructor, then falls back to in-memory. Check the
+   `Graph persistence: ...` line at startup to see which path was taken.
+2. `rags/index_schema.py` - written against azure-search-documents **12.x**
+   (upper-case `SearchFieldDataType` members, `retrievable` rather than
+   `hidden`). Most documentation online still shows the 11.x spelling.
+3. `agent/nodes/generate.py` - uses `create_agent(..., response_format=
+   WeekPlan)` and reads a `structured_response` key. `extract_week_plan` is
+   deliberately forgiving about the envelope for exactly this reason.
+4. `mcp_servers/pantry_server/main.py` - reads headers through
+   `ctx.request_context.request.headers`. This depends on
+   `stateless_http=True`; do not remove it.
+5. `filterwarnings = ["error::DeprecationWarning"]` in `pyproject.toml` is
+   strict, and it already turned an anyio/pytest version clash into a
+   session-killing error once. If the Azure SDKs or langchain emit
+   deprecations on import, narrow the filter rather than deleting it.
+
+### Beyond the phases
+
+- Nothing is deployed. No CI. No tracing. No eval numbers recorded anywhere -
+  `evals/` can produce them but has never been run.
+- `origin` points at the GitHub repo; nothing has been pushed yet.
+- The MCP internal token is a shared secret, not a per-user credential, so the
+  tool servers belong on the API's own network, never the open internet.
+- `api/api.zip` is a stale pre-repo snapshot sitting in the working tree. It is
+  gitignored; delete it when convenient.

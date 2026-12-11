@@ -1,0 +1,16 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+
+subscription_id = "00000000-0000-0000-0000-000000000000"
+
+# MUST match ../persistent/terraform.tfvars. Everything else about the
+# teardown cycle depends on this producing the same search service name every
+# time.
+name_suffix = "ab12cd"
+
+# "free" costs nothing per hour and is enough for the evaluation corpus, but
+# caps you at 50 MB and has no semantic ranker.
+search_sku = "free"
+
+# Only on a paid tier. With search_sku = "basic", set this to "free" and set
+# SEARCH_USE_SEMANTIC_RANKER=true in api/.env to exercise the reranking path.
+semantic_search_sku = null

@@ -28,7 +28,7 @@ from azure.search.documents.models import QueryType, VectorizedQuery
 from config.logger import logger
 from config.settings import Settings
 from rags.allergens import normalise_allergen
-from rags.embeddings import embed_query
+from rags.embeddings import Embedder
 from rags.filters import RecipeFilters, build_filter
 
 # Fields worth returning. content_vector is excluded: it is not retrievable
@@ -90,9 +90,12 @@ class SearchOutcome:
 
 
 class RecipeRetriever:
-    def __init__(self, search: SearchClient, settings: Settings) -> None:
+    def __init__(
+        self, search: SearchClient, settings: Settings, embedder: Embedder | None = None
+    ) -> None:
         self.search = search
         self.settings = settings
+        self.embedder = embedder or Embedder(settings)
 
     async def search_recipes(
         self,
@@ -117,7 +120,7 @@ class RecipeRetriever:
         # fetching top_k would often collapse to fewer than top_k recipes.
         fetch = min(max(top_k * 4, 20), 100)
 
-        vector = await embed_query(query)
+        vector = await self.embedder.embed_query(query)
         kwargs: dict[str, Any] = {
             "search_text": query,
             "vector_queries": [

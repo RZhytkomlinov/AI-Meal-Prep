@@ -6,134 +6,229 @@ Reads and writes the same Cosmos ``pantry`` container the API uses, so this
 server is the single source of truth whether the caller is this app's agent or
 another MCP client.
 
-Changes from the first version:
-* The Cosmos endpoint and credential were hardcoded placeholders, so the
-  server could not start without editing the source. They come from settings
-  now, keyless by default.
-* The client was built at import time, which meant importing the module
-  opened a connection. It is built lazily and reused.
-* The synchronous Cosmos client was called from ``async def`` tools, blocking
-  the event loop on every call. These are the ``.aio`` clients.
+Identity comes from the transport, not from the model
+-----------------------------------------------------
+Every tool here used to take ``user_id`` as a parameter, which means the
+*model* chose whose pantry to read and write. A prompt injection in an
+uploaded recipe - and recipe text does reach the model - could have asked it
+for another user's pantry, and the server would have complied. That is an
+access-control hole dressed up as a function signature.
 
-Still outstanding (next phase): ``user_id`` is a tool argument, so the model
-chooses whose pantry to read. Identity has to come from the transport header
-(``X-Internal-Token`` plus a user header), not from the model. Until then this
-server must not be exposed outside the API's own network.
+The user id now arrives as the ``X-User-Id`` header, set by the API when it
+builds its MCP client, and ``X-Internal-Token`` shows the call came from the
+API. Neither is a tool argument, so there is nothing for the model to choose.
+
+``stateless_http=True`` is required for this to be safe: on a stateful
+streamable-HTTP session, a tool call can observe the request context of the
+*first* request in the session rather than the current one, which would hand a
+tool the wrong user's identity.
+
+This is still not a public-facing authorisation model - the token is a shared
+secret, not a per-user credential - so the server belongs on the API's own
+network, never on the open internet.
 """
 
 from __future__ import annotations
 
-from functools import lru_cache
+import hmac
+from typing import Any
 
-from azure.cosmos.aio import ContainerProxy, CosmosClient
-from mcp.server.fastmcp import FastMCP
+from azure.cosmos.aio import ContainerProxy
+from mcp.server.fastmcp import Context, FastMCP
 
-from config.logger import get_logger
-from config.settings import get_settings
+from config.logger import configure_logging, get_logger
+from config.settings import Settings
 
 logger = get_logger("mcp.pantry")
 
-mcp = FastMCP("pantry-server", stateless_http=True)
+USER_HEADER = "x-user-id"
+# A header *name*, not a secret. The expected value comes from settings.
+TOKEN_HEADER = "x-internal-token"  # noqa: S105
 
 
-@lru_cache(maxsize=1)
-def _container() -> ContainerProxy:
-    settings = get_settings()
-    if not settings.cosmos.endpoint:
-        raise RuntimeError("COSMOS_ENDPOINT is not set")
-
-    if settings.cosmos.uses_key:
-        logger.warning("Cosmos: key auth (prefer RBAC with Managed Identity)")
-        client = CosmosClient(settings.cosmos.endpoint, credential=settings.cosmos.key)
-    else:
-        from azure.identity.aio import DefaultAzureCredential
-
-        client = CosmosClient(settings.cosmos.endpoint, credential=DefaultAzureCredential())
-
-    return client.get_database_client(settings.cosmos.database).get_container_client("pantry")
+class NotAuthorised(PermissionError):
+    """No usable identity on the request."""
 
 
-async def _read_pantry(user_id: str) -> dict:
-    from azure.cosmos.exceptions import CosmosResourceNotFoundError
+def _headers(ctx: Context | None) -> dict[str, str]:
+    """Headers from the current HTTP request, lower-cased.
 
+    Returns an empty dict when there is no HTTP request - over stdio, for
+    instance - rather than raising, so the caller decides what that means.
+    """
     try:
-        return await _container().read_item(item="current", partition_key=user_id)
-    except CosmosResourceNotFoundError:
-        return {"id": "current", "user_id": user_id, "items": []}
-
-
-@mcp.tool()
-async def check_stock(user_id: str, item: str) -> bool:
-    """Check whether an ingredient is already in the user's pantry."""
-    try:
-        document = await _read_pantry(user_id)
+        request = ctx.request_context.request  # type: ignore[union-attr]
+        if request is None:
+            return {}
+        return {key.lower(): value for key, value in request.headers.items()}
     except Exception:
-        logger.exception("Pantry read failed for user %s", user_id)
-        # Reporting "not in stock" is the safe default: the worst outcome is
-        # buying something twice, rather than planning around an ingredient
-        # that is not there.
-        return False
-
-    names = {str(entry.get("name", "")).lower() for entry in document.get("items", [])}
-    return item.strip().lower() in names
+        return {}
 
 
-@mcp.tool()
-async def add_item(user_id: str, item: str, quantity: str = "") -> dict:
-    """Add an item to the user's pantry (e.g. after a grocery run)."""
+def _caller_user_id(ctx: Context | None, settings: Settings) -> str:
+    """The authenticated user for this call. Raises if absent or unverified."""
+    headers = _headers(ctx)
+
+    expected = settings.mcp.internal_token
+    if expected:
+        presented = headers.get(TOKEN_HEADER, "")
+        # Constant-time comparison: a shared secret checked with == leaks its
+        # prefix through timing.
+        if not hmac.compare_digest(presented, expected):
+            raise NotAuthorised("Missing or invalid internal token")
+    # No token configured: the client already logs a warning about it. The
+    # server still refuses to act without an identity.
+
+    user_id = headers.get(USER_HEADER, "").strip()
+    if not user_id:
+        raise NotAuthorised(
+            "No X-User-Id header. This server takes its identity from the "
+            "transport, not from a tool argument."
+        )
+    return user_id
+
+
+class PantryStore:
+    """Pantry documents in one Cosmos container, injected."""
+
+    def __init__(self, container: ContainerProxy) -> None:
+        self.container = container
+
+    async def read(self, user_id: str) -> dict[str, Any]:
+        from azure.cosmos.exceptions import CosmosResourceNotFoundError
+
+        try:
+            return await self.container.read_item(item="current", partition_key=user_id)
+        except CosmosResourceNotFoundError:
+            return {"id": "current", "user_id": user_id, "items": []}
+
+    async def save(self, document: dict[str, Any]) -> None:
+        await self.container.upsert_item(document)
+
+
+def create_server(settings: Settings, store: PantryStore) -> FastMCP:
+    """Build the pantry tool server from explicit settings.
+
+    Tools are closures over ``settings`` and ``store`` rather than readers of a
+    global, which keeps them testable and keeps the model-facing signatures
+    free of anything but the tool's own arguments.
+    """
+    pantry = store
+    mcp = FastMCP("pantry-server", stateless_http=True)
+
+    @mcp.tool()
+    async def check_stock(item: str, ctx: Context) -> bool:
+        """Check whether an ingredient is already in the signed-in user's pantry."""
+        try:
+            user_id = _caller_user_id(ctx, settings)
+        except NotAuthorised as exc:
+            logger.warning("check_stock refused: %s", exc)
+            return False
+
+        try:
+            document = await pantry.read(user_id)
+        except Exception:
+            logger.exception("Pantry read failed for user %s", user_id)
+            # "Not in stock" is the safe default: the worst outcome is buying
+            # something twice, rather than planning around an ingredient that
+            # is not actually there.
+            return False
+
+        names = {str(entry.get("name", "")).lower() for entry in document.get("items", [])}
+        return item.strip().lower() in names
+
+    @mcp.tool()
+    async def add_item(item: str, ctx: Context, quantity: str = "") -> dict:
+        """Add an item to the signed-in user's pantry (e.g. after a grocery run)."""
+        try:
+            user_id = _caller_user_id(ctx, settings)
+        except NotAuthorised as exc:
+            return {"status": "unauthorised", "detail": str(exc)}
+
+        try:
+            document = await pantry.read(user_id)
+            name = item.strip()
+            # Idempotent: a retried tool call is normal, and this used to
+            # duplicate the row.
+            for entry in document.get("items", []):
+                if str(entry.get("name", "")).lower() == name.lower():
+                    entry["quantity"] = quantity
+                    break
+            else:
+                document.setdefault("items", []).append({"name": name, "quantity": quantity})
+
+            await pantry.save(document)
+        except Exception:
+            logger.exception("Pantry add failed for user %s", user_id)
+            return {"status": "error", "item": item}
+
+        return {"status": "added", "item": item}
+
+    @mcp.tool()
+    async def deduct_used(item: str, ctx: Context) -> dict:
+        """Remove an item from the pantry once it has been used in a meal."""
+        try:
+            user_id = _caller_user_id(ctx, settings)
+        except NotAuthorised as exc:
+            return {"status": "unauthorised", "detail": str(exc)}
+
+        try:
+            document = await pantry.read(user_id)
+            before = len(document.get("items", []))
+            document["items"] = [
+                entry
+                for entry in document.get("items", [])
+                if str(entry.get("name", "")).lower() != item.strip().lower()
+            ]
+            if len(document["items"]) == before:
+                return {"status": "not_found", "item": item}
+
+            await pantry.save(document)
+        except Exception:
+            logger.exception("Pantry deduct failed for user %s", user_id)
+            return {"status": "error", "item": item}
+
+        return {"status": "removed", "item": item}
+
+    @mcp.tool()
+    async def list_pantry(ctx: Context) -> dict:
+        """List everything currently in the signed-in user's pantry."""
+        try:
+            user_id = _caller_user_id(ctx, settings)
+        except NotAuthorised as exc:
+            return {"items": [], "error": str(exc)}
+
+        try:
+            document = await pantry.read(user_id)
+        except Exception:
+            logger.exception("Pantry list failed for user %s", user_id)
+            return {"items": [], "error": "pantry unavailable"}
+
+        return {"items": document.get("items", [])}
+
+    return mcp
+
+
+async def main(settings: Settings) -> None:
+    from external_services import ExternalServices
+    from mcp_servers.runtime import serve
+
+    configure_logging(settings)
+    # Cosmos only: no Search, Blob, database, queue or graph in this process.
+    external = await ExternalServices.create(settings, only={"cosmos"})
     try:
-        document = await _read_pantry(user_id)
-        name = item.strip()
-        # Idempotent: adding the same item twice updates its quantity rather
-        # than duplicating the row, since a retried tool call is normal.
-        for entry in document.get("items", []):
-            if str(entry.get("name", "")).lower() == name.lower():
-                entry["quantity"] = quantity
-                break
-        else:
-            document.setdefault("items", []).append({"name": name, "quantity": quantity})
-
-        await _container().upsert_item(document)
-    except Exception:
-        logger.exception("Pantry add failed for user %s", user_id)
-        return {"status": "error", "item": item}
-
-    return {"status": "added", "item": item}
-
-
-@mcp.tool()
-async def deduct_used(user_id: str, item: str) -> dict:
-    """Remove an item from the pantry once it has been used in a meal."""
-    try:
-        document = await _read_pantry(user_id)
-        before = len(document.get("items", []))
-        document["items"] = [
-            entry
-            for entry in document.get("items", [])
-            if str(entry.get("name", "")).lower() != item.strip().lower()
-        ]
-        if len(document["items"]) == before:
-            return {"status": "not_found", "item": item}
-
-        await _container().upsert_item(document)
-    except Exception:
-        logger.exception("Pantry deduct failed for user %s", user_id)
-        return {"status": "error", "item": item}
-
-    return {"status": "removed", "item": item}
-
-
-@mcp.tool()
-async def list_pantry(user_id: str) -> dict:
-    """List everything currently in the user's pantry."""
-    try:
-        document = await _read_pantry(user_id)
-    except Exception:
-        logger.exception("Pantry list failed for user %s", user_id)
-        return {"items": [], "error": "pantry unavailable"}
-
-    return {"items": document.get("items", [])}
+        if external.clients.cosmos_db is None:
+            raise SystemExit("COSMOS_ENDPOINT is not set; the pantry server needs Cosmos")
+        container = external.clients.cosmos_db.get_container_client("pantry")
+        await serve(create_server(settings, PantryStore(container)))
+    finally:
+        await external.aclose()
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    import asyncio
+
+    from config.settings import get_settings
+
+    # Composition root: this process resolves its settings exactly once.
+    asyncio.run(main(get_settings()))

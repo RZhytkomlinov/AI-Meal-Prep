@@ -18,8 +18,8 @@ from main import create_app
 
 
 @pytest.fixture
-def client() -> TestClient:
-    with TestClient(create_app()) as test_client:
+def client(settings) -> TestClient:
+    with TestClient(create_app(settings)) as test_client:
         yield test_client
 
 
@@ -52,6 +52,7 @@ def test_readiness_reports_unconfigured_services(client):
         ("GET", "/recipes/public/search"),
         ("POST", "/agent/run"),
         ("POST", "/agent/resume"),
+        ("POST", "/agent/stream"),
     ],
 )
 def test_expected_routes_are_mounted(client, method, path):
@@ -62,7 +63,9 @@ def test_expected_routes_are_mounted(client, method, path):
 
 
 def test_protected_route_rejects_missing_token(client):
-    assert client.get("/auth/me").status_code == 403
+    # 401, not 403: HTTPBearer used to answer a missing Authorization header
+    # with 403, which was always the wrong code for "you did not authenticate".
+    assert client.get("/auth/me").status_code == 401
 
 
 def test_protected_route_rejects_malformed_token(client):

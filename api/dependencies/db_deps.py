@@ -4,35 +4,63 @@ from __future__ import annotations
 
 from collections.abc import AsyncGenerator
 
-from fastapi import Request
+from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.clients import AzureClients
 from config.database import Database
-from config.settings import Settings, get_settings
+from config.settings import Settings
+from external_services import ExternalServices
 
 
-def get_app_settings() -> Settings:
-    """Settings are process-wide and cached; no request needed."""
-    return get_settings()
+def get_app_settings(request: Request) -> Settings:
+    """The settings the application was created with (see ``create_app``).
+
+    Tests override this with ``app.dependency_overrides`` or simply build the
+    app from their own ``Settings``.
+    """
+    settings: Settings | None = getattr(request.app.state, "settings", None)
+    if settings is None:
+        raise RuntimeError("Settings not attached; build the app with create_app(settings)")
+    return settings
 
 
-def get_database(request: Request) -> Database:
-    """The engine created in the application lifespan."""
-    database: Database | None = getattr(request.app.state, "database", None)
-    if database is None:
-        raise RuntimeError("Database not initialised; check the application lifespan")
-    return database
+def get_external(request: Request) -> ExternalServices:
+    """The container built in the application lifespan."""
+    external: ExternalServices | None = getattr(request.app.state, "external", None)
+    if external is None:
+        raise RuntimeError("External services not initialised; check the application lifespan")
+    return external
 
 
-def get_azure_clients(request: Request) -> AzureClients:
-    clients: AzureClients | None = getattr(request.app.state, "azure_clients", None)
-    if clients is None:
-        raise RuntimeError("Azure clients not initialised; check the application lifespan")
-    return clients
+def get_database(external: ExternalServices = Depends(get_external)) -> Database:
+    if external.database is None:
+        raise RuntimeError("Database not configured; set the AZURE_SQL_* settings")
+    return external.database
 
 
-async def get_db_session(request: Request) -> AsyncGenerator[AsyncSession, None]:
+def get_azure_clients(external: ExternalServices = Depends(get_external)) -> AzureClients:
+    return external.clients
+
+
+async def get_db_session(
+    database: Database = Depends(get_database),
+) -> AsyncGenerator[AsyncSession, None]:
     """Yield a session per request, committed/rolled back by the caller."""
-    async with get_database(request).session() as session:
+    async with database.session() as session:
         yield session
+
+
+def get_graph(external: ExternalServices = Depends(get_external)):
+    """The compiled agent graph."""
+    if external.graph is None:
+        raise RuntimeError(
+            "Agent graph not initialised; check the application lifespan and "
+            "the logs for a compilation failure"
+        )
+    return external.graph
+
+
+def get_agent_store(external: ExternalServices = Depends(get_external)):
+    """The long-term memory store, or None if unavailable."""
+    return external.agent_store

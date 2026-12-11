@@ -13,7 +13,6 @@ def test_settings_load_with_no_env_at_all(monkeypatch):
     machine that has not filled in .env yet."""
     for var in ("COSMOS_ENDPOINT", "COSMOS_KEY", "SEARCH_ENDPOINT", "SEARCH_KEY"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr("config.settings.ENV_FILE", "/nonexistent/.env")
     settings = Settings(_env_file=None)
     assert settings.app_env in {"local", "dev", "prod"}
     assert settings.llm.chat_model
@@ -60,9 +59,33 @@ def test_sql_configured_requires_server_and_database(monkeypatch):
     assert Settings(_env_file=None).sql.configured is False
 
 
-def test_get_settings_is_cached():
-    get_settings.cache_clear()
-    assert get_settings() is get_settings()
+def test_load_reads_a_dotenv_file_for_every_group(tmp_path, monkeypatch):
+    """Sub-settings are separate classes; each must see the file."""
+    for var in ("COSMOS_ENDPOINT", "SEARCH_ENDPOINT", "APP_ENV"):
+        monkeypatch.delenv(var, raising=False)
+    env_file = tmp_path / "test.env"
+    env_file.write_text(
+        "APP_ENV=dev\nCOSMOS_ENDPOINT=https://from-file\nSEARCH_ENDPOINT=https://s\n"
+    )
+
+    settings = Settings.load(env_file)
+
+    assert settings.app_env == "dev"
+    assert settings.cosmos.endpoint == "https://from-file"
+    assert settings.search.endpoint == "https://s"
+
+
+def test_load_ignores_a_missing_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("COSMOS_ENDPOINT", raising=False)
+    assert Settings.load(tmp_path / "absent.env").cosmos.endpoint == ""
+
+
+def test_get_settings_honours_api_env_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("APP_ENV", raising=False)
+    env_file = tmp_path / "x.env"
+    env_file.write_text("APP_ENV=prod\n")
+    monkeypatch.setenv("API_ENV_FILE", str(env_file))
+    assert get_settings().app_env == "prod"
 
 
 @pytest.mark.parametrize("value", ["local", "dev", "prod"])

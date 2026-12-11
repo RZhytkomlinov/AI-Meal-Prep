@@ -31,15 +31,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from azure.core.credentials import AzureKeyCredential
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.models import QueryType, VectorizedQuery
 
-from config.logger import get_logger
-from config.settings import Settings, get_settings
+from config.logger import configure_logging, get_logger
+from config.settings import Settings
 from evals.metrics import QueryScore, RunSummary, markdown_table
-from rags.embeddings import embed_query
+from external_services import ExternalServices
+from rags.embeddings import Embedder
 from rags.filters import RecipeFilters, build_filter
+from rags.indexer import RecipeIndexer
 from rags.retriever import DEFAULT_SELECT, RecipeRetriever
 
 logger = get_logger("evals")
@@ -51,22 +52,6 @@ ALL_MODES = ("keyword", "vector", "hybrid", "semantic")
 FETCH = 40
 
 
-def _search_client(settings: Settings) -> SearchClient:
-    if not settings.search.endpoint:
-        raise SystemExit("SEARCH_ENDPOINT is not set")
-    if settings.search.uses_key:
-        credential: Any = AzureKeyCredential(settings.search.key)
-    else:
-        from azure.identity.aio import DefaultAzureCredential
-
-        credential = DefaultAzureCredential()
-    return SearchClient(
-        endpoint=settings.search.endpoint,
-        index_name=settings.search.index_name,
-        credential=credential,
-    )
-
-
 def load_questions() -> tuple[list[dict], list[dict]]:
     data = json.loads(QUESTIONS_PATH.read_text(encoding="utf-8"))
     return data["questions"], data.get("filter_cases", [])
@@ -75,56 +60,41 @@ def load_questions() -> tuple[list[dict], list[dict]]:
 # --- ingestion -------------------------------------------------------------
 
 
-async def ingest_corpus(settings: Settings) -> int:
+async def ingest_corpus(external: ExternalServices) -> int:
     """Index every corpus file, using its slug as the document id.
 
     Using the slug rather than a UUID is what lets a result be compared
     directly against the gold labels.
     """
-    from azure.storage.blob.aio import BlobServiceClient
-
-    from rags.indexer import RecipeIndexer
-
     files = sorted(CORPUS_DIR.glob("*.md"))
     if not files:
         raise SystemExit(f"No corpus files in {CORPUS_DIR}. Run: python -m evals.build_corpus")
 
-    if settings.blob.uses_connection_string:
-        blob_service = BlobServiceClient.from_connection_string(settings.blob.connection_string)
-    elif settings.blob.account_url:
-        from azure.identity.aio import DefaultAzureCredential
-
-        blob_service = BlobServiceClient(
-            settings.blob.account_url, credential=DefaultAzureCredential()
-        )
-    else:
-        raise SystemExit("Set BLOB_ACCOUNT_URL or BLOB_CONNECTION_STRING")
-
-    container = blob_service.get_container_client(settings.blob.container)
-    search = _search_client(settings)
-    indexer = RecipeIndexer(search, container, settings)
+    indexer = RecipeIndexer(
+        external.clients.require_search(),
+        external.clients.require_blob_container(),
+        external.settings,
+        external.embedder,
+        external.extractor,
+    )
 
     indexed = 0
-    try:
-        for path in files:
-            slug = path.stem
-            content = path.read_bytes()
-            blob_path = f"{EVAL_OWNER_ID}/{slug}.md"
-            await indexer.upload_blob(blob_path, content, "text/markdown")
-            result = await indexer.index_document(
-                document_id=slug,
-                user_id=EVAL_OWNER_ID,
-                display_name="Evaluation corpus",
-                filename=f"{slug}.md",
-                source_blob=blob_path,
-                visibility="private",
-                content=content,
-            )
-            indexed += 1
-            logger.info("%-28s %d chunk(s)", slug, result.chunk_count)
-    finally:
-        await search.close()
-        await blob_service.close()
+    for path in files:
+        slug = path.stem
+        content = path.read_bytes()
+        blob_path = f"{EVAL_OWNER_ID}/{slug}.md"
+        await indexer.upload_blob(blob_path, content, "text/markdown")
+        result = await indexer.index_document(
+            document_id=slug,
+            user_id=EVAL_OWNER_ID,
+            display_name="Evaluation corpus",
+            filename=f"{slug}.md",
+            source_blob=blob_path,
+            visibility="private",
+            content=content,
+        )
+        indexed += 1
+        logger.info("%-28s %d chunk(s)", slug, result.chunk_count)
 
     print(f"Indexed {indexed} corpus documents as owner {EVAL_OWNER_ID!r}.")
     print("Search indexing is not instant; wait a few seconds before measuring.")
@@ -135,7 +105,13 @@ async def ingest_corpus(settings: Settings) -> int:
 
 
 async def _run_query(
-    search: SearchClient, settings: Settings, query: str, mode: str, *, odata: str
+    search: SearchClient,
+    settings: Settings,
+    embedder: Embedder,
+    query: str,
+    mode: str,
+    *,
+    odata: str,
 ) -> list[str]:
     """One query in one mode. Returns document ids, best first, deduplicated."""
     kwargs: dict[str, Any] = {
@@ -145,7 +121,7 @@ async def _run_query(
     }
 
     if mode in {"vector", "hybrid", "semantic"}:
-        vector = await embed_query(query)
+        vector = await embedder.embed_query(query)
         kwargs["vector_queries"] = [
             VectorizedQuery(vector=vector, k_nearest_neighbors=FETCH, fields="content_vector")
         ]
@@ -173,14 +149,20 @@ async def _run_query(
 
 
 async def evaluate_mode(
-    search: SearchClient, settings: Settings, questions: list[dict], mode: str
+    search: SearchClient,
+    settings: Settings,
+    embedder: Embedder,
+    questions: list[dict],
+    mode: str,
 ) -> RunSummary:
     odata = build_filter(RecipeFilters(owner_user_id=EVAL_OWNER_ID)) or ""
     summary = RunSummary(mode=mode)
 
     for question in questions:
         try:
-            retrieved = await _run_query(search, settings, question["query"], mode, odata=odata)
+            retrieved = await _run_query(
+                search, settings, embedder, question["query"], mode, odata=odata
+            )
         except Exception as exc:
             if mode == "semantic":
                 raise SystemExit(
@@ -198,14 +180,14 @@ async def evaluate_mode(
 
 
 async def evaluate_filters(
-    search: SearchClient, settings: Settings, cases: list[dict]
+    search: SearchClient, settings: Settings, embedder: Embedder, cases: list[dict]
 ) -> tuple[int, list[str]]:
     """Check the allergen filter does and does not exclude what it should.
 
     These are pass/fail, not scored: an allergen leak is not a relevance
     regression, it is a safety bug.
     """
-    retriever = RecipeRetriever(search, settings)
+    retriever = RecipeRetriever(search, settings, embedder)
     failures: list[str] = []
 
     for case in cases:
@@ -234,11 +216,22 @@ async def evaluate_filters(
 # --- entry point -----------------------------------------------------------
 
 
-async def main_async(args: argparse.Namespace) -> int:
-    settings = get_settings()
+async def main_async(args: argparse.Namespace, settings: Settings) -> int:
+    configure_logging(settings)
+    # Search and Blob only: no database, queue, auth or graph.
+    external = await ExternalServices.create(settings, only={"search", "blob"})
+    try:
+        return await _run(args, external)
+    finally:
+        await external.aclose()
+
+
+async def _run(args: argparse.Namespace, external: ExternalServices) -> int:
+    settings = external.settings
+    embedder = external.embedder
 
     if args.ingest:
-        await ingest_corpus(settings)
+        await ingest_corpus(external)
         if not args.measure:
             return 0
 
@@ -248,21 +241,18 @@ async def main_async(args: argparse.Namespace) -> int:
     if unknown:
         raise SystemExit(f"Unknown mode(s): {', '.join(sorted(unknown))}")
 
-    search = _search_client(settings)
+    search = external.clients.require_search()
     summaries: list[RunSummary] = []
     report: list[str] = []
 
-    try:
-        for mode in modes:
-            summary = await evaluate_mode(search, settings, questions, mode)
-            summaries.append(summary)
-            print(
-                f"  {mode:9} MRR {summary.mean('mrr'):.3f}  recall@5 {summary.mean('recall_at_5'):.3f}"
-            )
+    for mode in modes:
+        summary = await evaluate_mode(search, settings, embedder, questions, mode)
+        summaries.append(summary)
+        print(
+            f"  {mode:9} MRR {summary.mean('mrr'):.3f}  recall@5 {summary.mean('recall_at_5'):.3f}"
+        )
 
-        total_cases, failures = await evaluate_filters(search, settings, filter_cases)
-    finally:
-        await search.close()
+    total_cases, failures = await evaluate_filters(search, settings, embedder, filter_cases)
 
     report.append("# Retrieval evaluation\n")
     report.append(
@@ -300,7 +290,7 @@ async def main_async(args: argparse.Namespace) -> int:
     return 1 if failures else 0
 
 
-def main() -> None:
+def main(settings: Settings) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ingest", action="store_true", help="Index the corpus before measuring")
     parser.add_argument(
@@ -318,8 +308,11 @@ def main() -> None:
     args = parser.parse_args()
     if args.measure is None:
         args.measure = not args.ingest
-    raise SystemExit(asyncio.run(main_async(args)))
+    raise SystemExit(asyncio.run(main_async(args, settings)))
 
 
 if __name__ == "__main__":
-    main()
+    from config.settings import get_settings
+
+    # Composition root: this process resolves its settings exactly once.
+    main(get_settings())

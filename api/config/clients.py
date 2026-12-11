@@ -40,7 +40,15 @@ class AzureClients:
     blob: BlobServiceClient | None
 
     @classmethod
-    async def create(cls, settings: Settings) -> AzureClients:
+    async def create(
+        cls,
+        settings: Settings,
+        *,
+        cosmos: bool = True,
+        search: bool = True,
+        blob: bool = True,
+    ) -> AzureClients:
+        """Build the clients that are both requested and configured."""
         credential: DefaultAzureCredential | None = None
 
         def _credential() -> DefaultAzureCredential:
@@ -49,18 +57,20 @@ class AzureClients:
                 credential = DefaultAzureCredential()
             return credential
 
-        cosmos: CosmosClient | None = None
+        cosmos_client: CosmosClient | None = None
         cosmos_db: DatabaseProxy | None = None
-        if settings.cosmos.endpoint:
+        if cosmos and settings.cosmos.endpoint:
             if settings.cosmos.uses_key:
                 logger.warning("Cosmos: key auth (prefer RBAC with Managed Identity)")
-                cosmos = CosmosClient(settings.cosmos.endpoint, credential=settings.cosmos.key)
+                cosmos_client = CosmosClient(
+                    settings.cosmos.endpoint, credential=settings.cosmos.key
+                )
             else:
-                cosmos = CosmosClient(settings.cosmos.endpoint, credential=_credential())
-            cosmos_db = cosmos.get_database_client(settings.cosmos.database)
+                cosmos_client = CosmosClient(settings.cosmos.endpoint, credential=_credential())
+            cosmos_db = cosmos_client.get_database_client(settings.cosmos.database)
 
-        search: SearchClient | None = None
-        if settings.search.endpoint:
+        search_client: SearchClient | None = None
+        if search and settings.search.endpoint:
             search_cred = (
                 AzureKeyCredential(settings.search.key)
                 if settings.search.uses_key
@@ -68,33 +78,46 @@ class AzureClients:
             )
             if settings.search.uses_key:
                 logger.warning("AI Search: key auth (prefer RBAC with Managed Identity)")
-            search = SearchClient(
+            search_client = SearchClient(
                 endpoint=settings.search.endpoint,
                 index_name=settings.search.index_name,
                 credential=search_cred,
             )
 
-        blob: BlobServiceClient | None = None
-        if settings.blob.uses_connection_string:
+        blob_service: BlobServiceClient | None = None
+        if not blob:
+            pass
+        elif settings.blob.uses_connection_string:
             logger.warning("Blob: connection string auth (prefer account_url + Managed Identity)")
-            blob = BlobServiceClient.from_connection_string(settings.blob.connection_string)
+            blob_service = BlobServiceClient.from_connection_string(settings.blob.connection_string)
         elif settings.blob.account_url:
-            blob = BlobServiceClient(settings.blob.account_url, credential=_credential())
+            blob_service = BlobServiceClient(settings.blob.account_url, credential=_credential())
 
         logger.info(
             "Azure clients ready (cosmos=%s search=%s blob=%s)",
-            cosmos is not None,
-            search is not None,
-            blob is not None,
+            cosmos_client is not None,
+            search_client is not None,
+            blob_service is not None,
         )
         return cls(
             settings=settings,
             credential=credential,
-            cosmos=cosmos,
+            cosmos=cosmos_client,
             cosmos_db=cosmos_db,
-            search=search,
-            blob=blob,
+            search=search_client,
+            blob=blob_service,
         )
+
+    def shared_credential(self) -> DefaultAzureCredential:
+        """The one credential for the process, created on first use.
+
+        Everything that needs ``DefaultAzureCredential`` (Cosmos, Blob, the
+        ingestion queue) takes it from here, so there is one token cache and
+        one thing to close.
+        """
+        if self.credential is None:
+            self.credential = DefaultAzureCredential()
+        return self.credential
 
     # --- accessors that fail loudly instead of returning None ---
 

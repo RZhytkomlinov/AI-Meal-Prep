@@ -14,24 +14,28 @@ from __future__ import annotations
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from config.logger import get_logger
-from config.settings import get_settings
+from config.logger import configure_logging, get_logger
+from config.settings import Settings
 
 logger = get_logger("mcp.nutrition")
-
-mcp = FastMCP("nutrition-server", stateless_http=True)
 
 USDA_SEARCH_URL = "https://api.nal.usda.gov/fdc/v1/foods/search"
 REQUEST_TIMEOUT = 10.0
 
 
-@mcp.tool()
-async def nutrition_lookup(food_name: str) -> dict:
-    """Look up calories and macros (protein/carbs/fat) for a food item by name."""
-    settings = get_settings()
+def create_server(settings: Settings, http_client: httpx.AsyncClient) -> FastMCP:
+    """Build the nutrition tool server from explicit settings.
 
-    try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
+    ``http_client`` is shared by every call, so connections to USDA are pooled.
+    The caller owns it and closes it; see ``__main__``.
+    """
+    client = http_client
+    mcp = FastMCP("nutrition-server", stateless_http=True)
+
+    @mcp.tool()
+    async def nutrition_lookup(food_name: str) -> dict:
+        """Look up calories and macros (protein/carbs/fat) for a food item by name."""
+        try:
             response = await client.get(
                 USDA_SEARCH_URL,
                 params={
@@ -42,34 +46,51 @@ async def nutrition_lookup(food_name: str) -> dict:
             )
             response.raise_for_status()
             data = response.json()
-    except httpx.HTTPStatusError as exc:
-        # A tool must not raise into the agent loop: the model should be told
-        # the lookup failed and carry on without it.
-        logger.warning("USDA lookup failed for %r: HTTP %s", food_name, exc.response.status_code)
-        return {"food_name": food_name, "found": False, "error": "lookup unavailable"}
-    except Exception:
-        logger.exception("USDA lookup failed for %r", food_name)
-        return {"food_name": food_name, "found": False, "error": "lookup unavailable"}
+        except httpx.HTTPStatusError as exc:
+            # A tool must not raise into the agent loop: the model should be
+            # told the lookup failed and carry on without it.
+            logger.warning(
+                "USDA lookup failed for %r: HTTP %s", food_name, exc.response.status_code
+            )
+            return {"food_name": food_name, "found": False, "error": "lookup unavailable"}
+        except Exception:
+            logger.exception("USDA lookup failed for %r", food_name)
+            return {"food_name": food_name, "found": False, "error": "lookup unavailable"}
 
-    foods = data.get("foods") or []
-    if not foods:
-        return {"food_name": food_name, "found": False}
+        foods = data.get("foods") or []
+        if not foods:
+            return {"food_name": food_name, "found": False}
 
-    food = foods[0]
-    nutrients = {
-        nutrient["nutrientName"]: nutrient["value"]
-        for nutrient in food.get("foodNutrients", [])
-        if "nutrientName" in nutrient and "value" in nutrient
-    }
-    return {
-        "food_name": food.get("description", food_name),
-        "found": True,
-        "calories": nutrients.get("Energy"),
-        "protein_g": nutrients.get("Protein"),
-        "carbs_g": nutrients.get("Carbohydrate, by difference"),
-        "fat_g": nutrients.get("Total lipid (fat)"),
-    }
+        food = foods[0]
+        nutrients = {
+            nutrient["nutrientName"]: nutrient["value"]
+            for nutrient in food.get("foodNutrients", [])
+            if "nutrientName" in nutrient and "value" in nutrient
+        }
+        return {
+            "food_name": food.get("description", food_name),
+            "found": True,
+            "calories": nutrients.get("Energy"),
+            "protein_g": nutrients.get("Protein"),
+            "carbs_g": nutrients.get("Carbohydrate, by difference"),
+            "fat_g": nutrients.get("Total lipid (fat)"),
+        }
+
+    return mcp
+
+
+async def main(settings: Settings) -> None:
+    from mcp_servers.runtime import serve
+
+    configure_logging(settings)
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as http_client:
+        await serve(create_server(settings, http_client))
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http")
+    import asyncio
+
+    from config.settings import get_settings
+
+    # Composition root: this process resolves its settings exactly once.
+    asyncio.run(main(get_settings()))

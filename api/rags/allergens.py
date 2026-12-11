@@ -466,11 +466,19 @@ def _patterns(allergen: str) -> tuple[re.Pattern[str], re.Pattern[str] | None]:
         + r")(?![a-z])",
         re.IGNORECASE,
     )
+    # A negative term also swallows the positive aliases that qualify it, so
+    # "buckwheat" clears the whole of "buckwheat flour" and "buckwheat
+    # noodles" rather than leaving a bare "flour" behind for the positive
+    # pattern to match. Only adjacent words are consumed: a comma or a
+    # conjunction ends the run, so "buckwheat, wheat flour" still reports
+    # gluten.
+    positive_src = "|".join(re.escape(a) for a in sorted(aliases, key=len, reverse=True))
     negative = (
         re.compile(
             r"(?:"
             + "|".join(re.escape(n) for n in sorted(negatives, key=len, reverse=True))
-            + r")",
+            + r")"
+            + rf"(?:[\s-]+(?:{positive_src})(?![a-z]))*",
             re.IGNORECASE,
         )
         if negatives
