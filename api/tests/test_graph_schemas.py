@@ -11,7 +11,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from agent.models import (
+from agent.graph_schemas import (
     DayPlan,
     Ingredient,
     Meal,

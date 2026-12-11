@@ -8,7 +8,7 @@ review step is pure state handling.
 
 from __future__ import annotations
 
-from agent.models import GroceryItem, GroceryList
+from agent.graph_schemas import GroceryItem, GroceryList
 from agent.nodes.grocery import finalize_node, review_grocery_list_node
 from agent.nodes.ingredients import (
     extract_ingredients_node,

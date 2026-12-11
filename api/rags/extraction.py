@@ -18,11 +18,11 @@ vegan?" during retrieval costs a call per candidate chunk.
 
 from __future__ import annotations
 
-from typing import Any
-
-from langchain.chat_models import init_chat_model
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field, field_validator
 
+from config.llm import ModelFactory
 from config.logger import logger
 from config.settings import Settings
 from rags.allergens import CANONICAL_ALLERGENS, detect_allergens, normalise_allergen
@@ -132,24 +132,19 @@ class MetadataExtractor:
     """Recipe tagging bound to one ``Settings``.
 
     Built once in the application lifespan and reached through
-    ``dependencies.model_deps.get_metadata_extractor``. The chat model is built
-    on first use; tests pass ``llm`` to substitute a fake.
+    ``dependencies.model_deps.get_metadata_extractor``. The model comes from the
+    shared ``ModelFactory`` on first use; tests pass a fake factory.
     """
 
-    def __init__(self, settings: Settings, llm: Any = None) -> None:
+    def __init__(self, settings: Settings, models: ModelFactory | None = None) -> None:
         self.settings = settings
-        self._llm = llm
+        self.models = models or ModelFactory(settings)
 
     @property
-    def llm(self) -> Any:
-        if self._llm is None:
-            # temperature 0: tagging should be reproducible across runs for
-            # the same input, so the same upload does not get different facets
-            # each time.
-            self._llm = init_chat_model(
-                self.settings.llm.chat_model, temperature=0
-            ).with_structured_output(RecipeMetadata)
-        return self._llm
+    def llm(self) -> Runnable[LanguageModelInput, RecipeMetadata]:
+        # temperature 0: tagging should be reproducible across runs for the
+        # same input, so the same upload does not get different facets each time.
+        return self.models.structured(RecipeMetadata, temperature=0)
 
     async def extract(self, recipe: ParsedRecipe) -> RecipeMetadata:
         """Deterministic allergens, model-inferred everything else.

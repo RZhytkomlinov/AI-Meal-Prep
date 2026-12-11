@@ -34,6 +34,7 @@ from jwt import PyJWKClient
 
 from config.clients import AzureClients
 from config.database import Database
+from config.llm import ModelFactory
 from config.logger import get_logger
 from config.settings import Settings
 from rags.embeddings import Embedder
@@ -69,6 +70,7 @@ def _resolve(only: Iterable[str] | None) -> set[str]:
 class ExternalServices:
     settings: Settings
     clients: AzureClients
+    models: ModelFactory
     embedder: Embedder
     extractor: MetadataExtractor
     database: Database | None = None
@@ -97,11 +99,13 @@ class ExternalServices:
             )
             stack.push_async_callback(clients.aclose)
 
+            models = ModelFactory(settings)
             external = cls(
                 settings=settings,
                 clients=clients,
+                models=models,
                 embedder=Embedder(settings),
-                extractor=MetadataExtractor(settings),
+                extractor=MetadataExtractor(settings, models),
                 _stack=stack,
             )
             if "database" in wanted:
@@ -192,7 +196,10 @@ class ExternalServices:
             persistence = await create_persistence(self.settings, self._stack)
             self.agent_store = persistence.store
             self.graph = build_graph(
-                self.settings, checkpointer=persistence.checkpointer, store=persistence.store
+                self.settings,
+                checkpointer=persistence.checkpointer,
+                store=persistence.store,
+                models=self.models,
             )
             logger.info("Agent graph compiled with %s", persistence.describe())
         except Exception:

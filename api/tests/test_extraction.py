@@ -17,6 +17,7 @@ from rags.extraction import (
     RecipeMetadata,
     deterministic_metadata,
 )
+from tests.fakes import FakeModels
 
 
 @pytest.fixture
@@ -73,7 +74,7 @@ async def test_allergens_are_unioned_not_replaced(monkeypatch, carbonara, settin
                 suspected_allergens=["sulphite"],
             )
 
-    extractor = MetadataExtractor(settings, llm=FakeExtractor())
+    extractor = MetadataExtractor(settings, FakeModels(FakeExtractor()))
 
     metadata = await extractor.extract(carbonara)
     # Deterministic findings are all still present, plus the model's.
@@ -89,7 +90,7 @@ async def test_model_allergen_names_are_normalised(monkeypatch, carbonara, setti
         async def ainvoke(self, _prompt: str) -> RecipeMetadata:
             return RecipeMetadata(suspected_allergens=["dairy", "Nuts"])
 
-    extractor = MetadataExtractor(settings, llm=FakeExtractor())
+    extractor = MetadataExtractor(settings, FakeModels(FakeExtractor()))
 
     metadata = await extractor.extract(carbonara)
     assert "milk" in metadata.suspected_allergens
@@ -109,7 +110,7 @@ async def test_invented_tags_are_discarded(monkeypatch, carbonara, settings):
                 meal_types=["dinner", "second breakfast"],
             )
 
-    extractor = MetadataExtractor(settings, llm=FakeExtractor())
+    extractor = MetadataExtractor(settings, FakeModels(FakeExtractor()))
 
     metadata = await extractor.extract(carbonara)
     assert metadata.diet_tags == ["vegan"]
@@ -126,7 +127,7 @@ async def test_a_failing_model_does_not_fail_the_upload(monkeypatch, carbonara, 
         async def ainvoke(self, _prompt: str) -> RecipeMetadata:
             raise RuntimeError("model unavailable")
 
-    extractor = MetadataExtractor(settings, llm=ExplodingExtractor())
+    extractor = MetadataExtractor(settings, FakeModels(ExplodingExtractor()))
 
     metadata = await extractor.extract(carbonara)
     assert metadata.suspected_allergens == ["egg", "gluten", "milk", "pork"]
@@ -139,7 +140,7 @@ async def test_stated_values_beat_the_models_reading(monkeypatch, carbonara, set
         async def ainvoke(self, _prompt: str) -> RecipeMetadata:
             return RecipeMetadata(prep_minutes=90, servings=12)
 
-    extractor = MetadataExtractor(settings, llm=FakeExtractor())
+    extractor = MetadataExtractor(settings, FakeModels(FakeExtractor()))
 
     metadata = await extractor.extract(carbonara)
     # The recipe says 20 minutes and 4 servings.

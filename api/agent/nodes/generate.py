@@ -16,15 +16,15 @@ Three changes from the first version:
 """
 
 import json
-from collections.abc import Callable
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
 
-from agent.llm import lazy_chat_model
-from agent.models import WeekPlan
+from agent.graph_schemas import WeekPlan
 from agent.state import MealPlanState
+from config.llm import ModelFactory
 from config.logger import logger
 from config.settings import Settings
 
@@ -152,7 +152,9 @@ def extract_week_plan(result: Any) -> WeekPlan | None:
     return None
 
 
-async def _run_agent(llm: Any, state: MealPlanState, task: str, tools: list) -> WeekPlan | None:
+async def _run_agent(
+    llm: BaseChatModel, state: MealPlanState, task: str, tools: list
+) -> WeekPlan | None:
     agent = create_agent(llm, tools=tools, response_format=WeekPlan)
     result = await agent.ainvoke(
         {
@@ -179,18 +181,17 @@ async def _tools_for(
     )
 
 
-def make_plan_nodes(settings: Settings, llm: Callable[[], Any] | None = None):
-    """The generate and swap nodes, bound to ``settings`` and sharing one model.
+def make_plan_nodes(settings: Settings, models: ModelFactory):
+    """The generate and swap nodes, bound to ``settings`` and sharing one model."""
 
-    ``llm`` is a test seam: a zero-argument getter returning a chat model.
-    """
-    get_llm = llm or lazy_chat_model(settings, temperature=settings.llm.temperature)
+    def chat_model() -> BaseChatModel:
+        return models.chat(temperature=settings.llm.temperature)
 
     async def generate_plan_node(
         state: MealPlanState, config: RunnableConfig | None = None
     ) -> dict:
         tools = await _tools_for(settings, state, config)
-        plan = await _run_agent(get_llm(), state, _FULL_WEEK_TASK, tools)
+        plan = await _run_agent(chat_model(), state, _FULL_WEEK_TASK, tools)
         retries = state.get("retries", 0) + 1
 
         if plan is None:
@@ -216,7 +217,7 @@ def make_plan_nodes(settings: Settings, llm: Callable[[], Any] | None = None):
         current = state.get("week_plan") or {}
         task = _SWAP_TASK.format(current_plan=json.dumps(current, ensure_ascii=False)[:8000])
 
-        plan = await _run_agent(get_llm(), state, task, tools)
+        plan = await _run_agent(chat_model(), state, task, tools)
         retries = state.get("retries", 0) + 1
 
         if plan is None:

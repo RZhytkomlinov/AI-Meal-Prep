@@ -149,6 +149,19 @@ class FakeQueue:
         return None
 
 
+class FakeModels:
+    """A ``ModelFactory`` stand-in: every structured request returns ``runnable``."""
+
+    def __init__(self, runnable) -> None:
+        self.runnable = runnable
+
+    def structured(self, schema, *, temperature: float):
+        return self.runnable
+
+    def chat(self, *, temperature: float):
+        return self.runnable
+
+
 class FakeEmbeddings:
     """Deterministic vectors: hash-derived, so results are stable and a
     dimension mismatch can be forced on purpose."""

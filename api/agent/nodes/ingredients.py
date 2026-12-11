@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 
-from agent.models import AggregatedIngredient, WeekPlan, aggregate
+from agent.graph_schemas import AggregatedIngredient, WeekPlan, aggregate
 from agent.state import MealPlanState
 from config.logger import logger
 

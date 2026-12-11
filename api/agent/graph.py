@@ -62,20 +62,22 @@ from agent.nodes.router import (
     route_by_intent,
 )
 from agent.state import MealPlanState
+from config.llm import ModelFactory
 from config.settings import Settings
 
 
-def build_workflow(settings: Settings) -> StateGraph:
+def build_workflow(settings: Settings, models: ModelFactory | None = None) -> StateGraph:
     """The uncompiled graph, so tests can inspect its shape.
 
     ``settings`` is injected into every node that needs it, so nothing in the
     graph reaches for global configuration.
     """
+    models = models or ModelFactory(settings)
     workflow = StateGraph(MealPlanState)
-    generate_plan_node, swap_meal_node = make_plan_nodes(settings)
+    generate_plan_node, swap_meal_node = make_plan_nodes(settings, models)
 
-    workflow.add_node("classify_intent", make_classify_intent_node(settings))
-    workflow.add_node("clarify", make_clarify_node(settings))
+    workflow.add_node("classify_intent", make_classify_intent_node(settings, models))
+    workflow.add_node("clarify", make_clarify_node(settings, models))
     workflow.add_node("generate_plan", generate_plan_node)
     workflow.add_node("swap_meal", swap_meal_node)
     workflow.add_node("evaluate_plan", evaluate_plan_node)
@@ -139,7 +141,12 @@ def build_workflow(settings: Settings) -> StateGraph:
     return workflow
 
 
-def build_graph(settings: Settings, checkpointer: Any = None, store: Any = None):
+def build_graph(
+    settings: Settings,
+    checkpointer: Any = None,
+    store: Any = None,
+    models: ModelFactory | None = None,
+):
     """Compile the graph with the persistence it should use.
 
     A checkpointer is not optional in practice: without one, the
@@ -151,4 +158,4 @@ def build_graph(settings: Settings, checkpointer: Any = None, store: Any = None)
 
         checkpointer = InMemorySaver()
 
-    return build_workflow(settings).compile(checkpointer=checkpointer, store=store)
+    return build_workflow(settings, models).compile(checkpointer=checkpointer, store=store)

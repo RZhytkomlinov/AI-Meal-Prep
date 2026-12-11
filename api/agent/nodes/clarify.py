@@ -12,14 +12,11 @@ than asked about again.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any
-
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
-from agent.llm import lazy_chat_model
 from agent.state import MealPlanState
+from config.llm import ModelFactory
 from config.logger import logger
 from config.settings import Settings
 
@@ -47,13 +44,8 @@ What you already know about them:
 Do not ask about anything listed above - you already have it."""
 
 
-def make_clarify_node(settings: Settings, llm: Callable[[], Any] | None = None):
-    """The clarify node, bound to ``settings``. ``llm`` is a test seam."""
-    question_llm = llm or lazy_chat_model(
-        settings,
-        temperature=settings.llm.router_temperature,
-        structured_output=ClarifyingQuestion,
-    )
+def make_clarify_node(settings: Settings, models: ModelFactory):
+    """The clarify node, bound to ``settings`` and the shared model factory."""
 
     async def clarify_node(state: MealPlanState) -> dict:
         """Ask the user one question, then resume with their answer.
@@ -64,7 +56,9 @@ def make_clarify_node(settings: Settings, llm: Callable[[], Any] | None = None):
         asked = state.get("clarifications", 0)
 
         try:
-            result: ClarifyingQuestion = await question_llm().ainvoke(
+            result: ClarifyingQuestion = await models.structured(
+                ClarifyingQuestion, temperature=settings.llm.router_temperature
+            ).ainvoke(
                 _PROMPT.format(
                     request_text=state.get("request_text", ""),
                     allergies=", ".join(state.get("allergies", [])) or "none",

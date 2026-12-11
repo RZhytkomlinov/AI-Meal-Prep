@@ -17,7 +17,7 @@ Fixes from the first version:
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
-from agent.models import GroceryItem, GroceryList
+from agent.graph_schemas import GroceryItem, GroceryList
 from agent.state import MealPlanState
 from config.logger import logger
 from config.settings import Settings
