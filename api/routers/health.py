@@ -42,8 +42,8 @@ async def ready(
 
     clients = external.clients
     checks["cosmos"] = "ok" if clients.cosmos_db is not None else "not configured"
-    checks["search"] = "ok" if clients.search is not None else "not configured"
-    checks["blob"] = "ok" if clients.blob is not None else "not configured"
+    checks["search"] = "ok" if clients.search_client is not None else "not configured"
+    checks["blob"] = "ok" if clients.blob_client is not None else "not configured"
 
     queue = external.ingestion_queue
     checks["ingestion_queue"] = "ok" if queue is not None else "not configured"

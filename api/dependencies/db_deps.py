@@ -63,6 +63,8 @@ def get_graph(external: ExternalServices = Depends(get_external)) -> CompiledSta
     return external.graph
 
 
-def get_agent_store(external: ExternalServices = Depends(get_external)) -> BaseStore | None:
-    """The long-term memory store, or None if unavailable."""
+def get_agent_store(external: ExternalServices = Depends(get_external)) -> BaseStore:
+    """The long-term memory store. Built with the graph, so missing only if that failed."""
+    if external.agent_store is None:
+        raise RuntimeError("Agent store not initialised; check the logs for a graph failure")
     return external.agent_store

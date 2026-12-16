@@ -88,7 +88,7 @@ class StorageQueueBackend:
 
     @classmethod
     async def create(
-        cls, settings: Settings, credential_factory: Callable[[], Any] | None = None
+        cls, settings: Settings, credential_factory: Callable[[], Any]
     ) -> StorageQueueBackend:
         name = settings.ingestion.queue_name
         if settings.blob.uses_connection_string:
@@ -96,11 +96,6 @@ class StorageQueueBackend:
                 settings.blob.connection_string, queue_name=name
             )
         else:
-            if credential_factory is None:
-                raise RuntimeError(
-                    "The Storage Queue backend needs the process's shared credential "
-                    "(AzureClients.shared_credential) or a connection string"
-                )
             if not settings.blob.queue_account_url:
                 raise RuntimeError(
                     "Set BLOB_ACCOUNT_URL or BLOB_CONNECTION_STRING to use the "
@@ -204,7 +199,7 @@ class InProcessQueueBackend:
 
 
 async def create_queue_backend(
-    settings: Settings, credential_factory: Callable[[], Any] | None = None
+    settings: Settings, credential_factory: Callable[[], Any]
 ) -> QueueBackend:
     if settings.ingestion.use_in_process_queue:
         logger.warning(

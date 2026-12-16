@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
+from config.llm import ModelFactory
 from rags.chunking import ParsedRecipe
 from rags.extraction import (
     DIET_TAGS,
@@ -53,7 +54,7 @@ async def test_extraction_disabled_still_tags_allergens(monkeypatch, carbonara, 
     """Allergen tagging must survive the LLM pass being switched off."""
     monkeypatch.setattr(settings.ingestion, "extract_metadata", False)
 
-    metadata = await MetadataExtractor(settings).extract(carbonara)
+    metadata = await MetadataExtractor(settings, ModelFactory(settings)).extract(carbonara)
     assert metadata.suspected_allergens == ["egg", "gluten", "milk", "pork"]
     assert metadata.cuisine is None
 

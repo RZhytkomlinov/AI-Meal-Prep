@@ -171,7 +171,7 @@ async def _run_agent(
 
 
 async def _tools_for(
-    settings: Settings, state: MealPlanState, config: RunnableConfig | None
+    settings: Settings, state: MealPlanState, config: RunnableConfig
 ) -> list[BaseTool]:
     """Recipe search plus the MCP tool servers, all bound to this user."""
     return await build_tools(
@@ -184,7 +184,7 @@ async def _tools_for(
 
 class PlanNode(Protocol):
     def __call__(
-        self, state: MealPlanState, config: RunnableConfig | None = None
+        self, state: MealPlanState, config: RunnableConfig
     ) -> Awaitable[MealPlanState]: ...
 
 
@@ -194,9 +194,7 @@ def make_plan_nodes(settings: Settings, models: ModelFactory) -> tuple[PlanNode,
     def chat_model() -> BaseChatModel:
         return models.chat(temperature=settings.llm.temperature)
 
-    async def generate_plan_node(
-        state: MealPlanState, config: RunnableConfig | None = None
-    ) -> MealPlanState:
+    async def generate_plan_node(state: MealPlanState, config: RunnableConfig) -> MealPlanState:
         tools = await _tools_for(settings, state, config)
         plan = await _run_agent(chat_model(), state, _FULL_WEEK_TASK, tools)
         retries = state.get("retries", 0) + 1
@@ -219,9 +217,7 @@ def make_plan_nodes(settings: Settings, models: ModelFactory) -> tuple[PlanNode,
             "origin_node": "generate_plan",
         }
 
-    async def swap_meal_node(
-        state: MealPlanState, config: RunnableConfig | None = None
-    ) -> MealPlanState:
+    async def swap_meal_node(state: MealPlanState, config: RunnableConfig) -> MealPlanState:
         tools = await _tools_for(settings, state, config)
         current = state.get("week_plan") or {}
         task = _SWAP_TASK.format(current_plan=json.dumps(current, ensure_ascii=False)[:8000])

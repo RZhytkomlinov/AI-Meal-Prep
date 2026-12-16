@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import pytest
 
+from config.llm import ModelFactory
 from cruds.recipe_document import RecipeDocumentCRUD
 from models.recipe_document import IngestionStatus
+from rags.embeddings import Embedder
+from rags.extraction import MetadataExtractor
 from rags.indexer import RecipeIndexer
 from rags.parsers import UnsupportedFileType
 from services.recipe_service import RecipeService, UploadTooLarge
@@ -39,7 +42,13 @@ def queue() -> FakeQueue:
 def service(session, container, queue, settings) -> RecipeService:
     return RecipeService(
         crud=RecipeDocumentCRUD(session),
-        indexer=RecipeIndexer(FakeSearchClient(), container, settings),
+        indexer=RecipeIndexer(
+            FakeSearchClient(),
+            container,
+            settings,
+            Embedder(settings),
+            MetadataExtractor(settings, ModelFactory(settings)),
+        ),
         queue=queue,
         settings=settings,
     )
@@ -139,7 +148,13 @@ async def test_a_queue_failure_is_recorded_not_swallowed(session, user, containe
     told the file will not be indexed until it is requeued."""
     service = RecipeService(
         crud=RecipeDocumentCRUD(session),
-        indexer=RecipeIndexer(FakeSearchClient(), container, settings),
+        indexer=RecipeIndexer(
+            FakeSearchClient(),
+            container,
+            settings,
+            Embedder(settings),
+            MetadataExtractor(settings, ModelFactory(settings)),
+        ),
         queue=FakeQueue(fail_on_send=True),
         settings=settings,
     )
@@ -169,7 +184,13 @@ async def test_delete_removes_chunks_blob_and_row(session, user, container, sett
     search = FakeSearchClient(documents=[{"id": "d_0", "document_id": "d"}])
     service = RecipeService(
         crud=crud,
-        indexer=RecipeIndexer(search, container, settings),
+        indexer=RecipeIndexer(
+            search,
+            container,
+            settings,
+            Embedder(settings),
+            MetadataExtractor(settings, ModelFactory(settings)),
+        ),
         queue=queue,
         settings=settings,
     )

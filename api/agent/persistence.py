@@ -71,7 +71,7 @@ async def create_persistence(settings: Settings, clients: AzureClients) -> Persi
     Nothing is opened here, so there is nothing to close: ``clients`` owns the
     connection.
     """
-    if clients.cosmos is None:
+    if clients.cosmos_client is None:
         logger.warning(
             "COSMOS_ENDPOINT is not set: using in-memory checkpoints. A paused "
             "grocery review will not survive a restart."
@@ -81,7 +81,9 @@ async def create_persistence(settings: Settings, clients: AzureClients) -> Persi
     try:
         # A read when both exist. Creating them needs key auth (the local
         # emulator); deployed, Terraform owns them.
-        database = await clients.cosmos.create_database_if_not_exists(settings.cosmos.database)
+        database = await clients.cosmos_client.create_database_if_not_exists(
+            settings.cosmos.database
+        )
         container = await database.create_container_if_not_exists(
             id=CHECKPOINT_CONTAINER,
             partition_key=PartitionKey(path=CHECKPOINT_PARTITION_KEY),
@@ -91,7 +93,7 @@ async def create_persistence(settings: Settings, clients: AzureClients) -> Persi
         logger.exception("Could not open the Cosmos checkpointer; falling back to in-memory")
         return _in_memory()
 
-    store = await _create_store(settings, clients.cosmos)
+    store = await _create_store(settings, clients.cosmos_client)
     logger.info("Graph persistence: Cosmos DB (database %s)", settings.cosmos.database)
     return Persistence(checkpointer=checkpointer, store=store, durable=True)
 
@@ -124,20 +126,16 @@ def memory_namespace(user_id: str) -> tuple[str, str]:
     return (MEMORY_NAMESPACE, str(user_id))
 
 
-async def remember(store: BaseStore | None, user_id: str, key: str, fact: str) -> None:
+async def remember(store: BaseStore, user_id: str, key: str, fact: str) -> None:
     """Record something learned about a user, for future runs."""
-    if store is None:
-        return
     try:
         await store.aput(memory_namespace(user_id), key, {"fact": fact})
     except Exception:
         logger.exception("Could not write memory %r for user %s", key, user_id)
 
 
-async def recall(store: BaseStore | None, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+async def recall(store: BaseStore, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
     """Everything remembered about a user, for the generator's prompt."""
-    if store is None:
-        return []
     try:
         items = await store.asearch(memory_namespace(user_id), limit=limit)
     except Exception:

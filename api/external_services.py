@@ -10,9 +10,9 @@ arguments; nothing downstream is given the container itself. Request handlers
 reach individual services through ``dependencies/`` (``get_database``,
 ``get_embedder``, ...), which read typed attributes from here.
 
-Always built: embedder and metadata extractor (both lazy, so free). Everything
+Always built: embedder, metadata extractor and JWKS client (all lazy, so free). Everything
 else is chosen with ``only=``: ``cosmos``, ``search``, ``blob``, ``database``,
-``queue``, ``auth``, ``graph``, ``worker``. A process asks for what it uses:
+``queue``, ``graph``, ``worker``. A process asks for what it uses:
 the pantry server is ``only={"cosmos"}``, the eval CLI ``{"search", "blob"}``.
 Components imply what they depend on (``queue`` needs ``blob``), so asking for
 the queue never silently yields none.
@@ -47,7 +47,7 @@ from rags.ingestion_worker import IngestionWorker
 
 logger = get_logger("app.external")
 
-COMPONENTS = frozenset({"cosmos", "search", "blob", "database", "queue", "auth", "graph", "worker"})
+COMPONENTS = frozenset({"cosmos", "search", "blob", "database", "queue", "graph", "worker"})
 
 # What a component cannot work without. Resolved transitively in ``create``.
 _IMPLIES: dict[str, frozenset[str]] = {
@@ -78,9 +78,9 @@ class ExternalServices:
     models: ModelFactory
     embedder: Embedder
     extractor: MetadataExtractor
+    jwk_client: PyJWKClient
     database: Database | None = None
     ingestion_queue: QueueBackend | None = None
-    jwk_client: PyJWKClient | None = None
     graph: CompiledStateGraph | None = None
     agent_store: BaseStore | None = None
     worker: IngestionWorker | None = None
@@ -98,9 +98,9 @@ class ExternalServices:
         try:
             clients = await AzureClients.create(
                 settings,
-                cosmos="cosmos" in wanted,
-                search="search" in wanted,
-                blob="blob" in wanted,
+                with_cosmos="cosmos" in wanted,
+                with_search="search" in wanted,
+                with_blob="blob" in wanted,
             )
             stack.push_async_callback(clients.aclose)
 
@@ -111,16 +111,13 @@ class ExternalServices:
                 models=models,
                 embedder=Embedder(settings),
                 extractor=MetadataExtractor(settings, models),
+                jwk_client=PyJWKClient(settings.entra.jwks_url, cache_keys=True, lifespan=3600),
                 _stack=stack,
             )
             if "database" in wanted:
                 external._build_database()
             if "queue" in wanted:
                 await external._build_queue()
-            if "auth" in wanted:
-                external.jwk_client = PyJWKClient(
-                    settings.entra.jwks_url, cache_keys=True, lifespan=3600
-                )
             if "worker" in wanted:
                 external._start_in_process_worker()
             if "graph" in wanted:
@@ -142,7 +139,7 @@ class ExternalServices:
     async def _build_queue(self) -> None:
         # Queues live on the storage account, so no Blob config means no queue.
         # Upload returns a clear error rather than failing startup.
-        if self.clients.blob is None:
+        if self.clients.blob_client is None:
             logger.warning("Blob Storage not configured; recipe uploads are unavailable")
             return
         try:

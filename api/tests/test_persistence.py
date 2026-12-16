@@ -43,7 +43,7 @@ async def test_persistence_uses_the_shared_client(settings, monkeypatch):
     monkeypatch.setattr(persistence, "AsyncCosmosDBStore", FakeStore)
     client = FakeCosmosClient()
 
-    built = await persistence.create_persistence(settings, SimpleNamespace(cosmos=client))
+    built = await persistence.create_persistence(settings, SimpleNamespace(cosmos_client=client))
 
     assert built.durable
     assert isinstance(built.store, FakeStore)
@@ -53,7 +53,7 @@ async def test_persistence_uses_the_shared_client(settings, monkeypatch):
 
 
 async def test_no_cosmos_client_means_in_memory(settings):
-    built = await persistence.create_persistence(settings, SimpleNamespace(cosmos=None))
+    built = await persistence.create_persistence(settings, SimpleNamespace(cosmos_client=None))
 
     assert not built.durable
 

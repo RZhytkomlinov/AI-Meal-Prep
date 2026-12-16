@@ -28,6 +28,7 @@ from typing_extensions import TypedDict
 
 Intent = Literal["full_week_plan", "swap_single_meal", "grocery_list", "clarify"]
 ReviewStatus = Literal["pending", "approved", "edited"]
+OriginNode = Literal["generate_plan", "swap_meal"]
 
 
 class Preference(TypedDict):
@@ -63,7 +64,7 @@ class MealPlanState(TypedDict, total=False):
     violations: dict[str, list[str]]
     retries: int
     # Which node produced the current plan, so a retry goes back to it.
-    origin_node: Literal["generate_plan", "swap_meal"]
+    origin_node: OriginNode
 
     # --- terminal failure (the guard failing closed) ---
     blocked: bool

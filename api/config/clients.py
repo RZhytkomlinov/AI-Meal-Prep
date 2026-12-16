@@ -34,19 +34,19 @@ class AzureClients:
 
     settings: Settings
     credential: DefaultAzureCredential | None
-    cosmos: CosmosClient | None
+    cosmos_client: CosmosClient | None
     cosmos_db: DatabaseProxy | None
-    search: SearchClient | None
-    blob: BlobServiceClient | None
+    search_client: SearchClient | None
+    blob_client: BlobServiceClient | None
 
     @classmethod
     async def create(
         cls,
         settings: Settings,
         *,
-        cosmos: bool = True,
-        search: bool = True,
-        blob: bool = True,
+        with_cosmos: bool = True,
+        with_search: bool = True,
+        with_blob: bool = True,
     ) -> AzureClients:
         """Build the clients that are both requested and configured."""
         credential: DefaultAzureCredential | None = None
@@ -59,7 +59,7 @@ class AzureClients:
 
         cosmos_client: CosmosClient | None = None
         cosmos_db: DatabaseProxy | None = None
-        if cosmos and settings.cosmos.endpoint:
+        if with_cosmos and settings.cosmos.endpoint:
             if settings.cosmos.uses_key:
                 logger.warning("Cosmos: key auth (prefer RBAC with Managed Identity)")
                 cosmos_client = CosmosClient(
@@ -70,7 +70,7 @@ class AzureClients:
             cosmos_db = cosmos_client.get_database_client(settings.cosmos.database)
 
         search_client: SearchClient | None = None
-        if search and settings.search.endpoint:
+        if with_search and settings.search.endpoint:
             search_cred = (
                 AzureKeyCredential(settings.search.key)
                 if settings.search.uses_key
@@ -84,28 +84,28 @@ class AzureClients:
                 credential=search_cred,
             )
 
-        blob_service: BlobServiceClient | None = None
-        if not blob:
+        blob_client: BlobServiceClient | None = None
+        if not with_blob:
             pass
         elif settings.blob.uses_connection_string:
             logger.warning("Blob: connection string auth (prefer account_url + Managed Identity)")
-            blob_service = BlobServiceClient.from_connection_string(settings.blob.connection_string)
+            blob_client = BlobServiceClient.from_connection_string(settings.blob.connection_string)
         elif settings.blob.account_url:
-            blob_service = BlobServiceClient(settings.blob.account_url, credential=_credential())
+            blob_client = BlobServiceClient(settings.blob.account_url, credential=_credential())
 
         logger.info(
             "Azure clients ready (cosmos=%s search=%s blob=%s)",
             cosmos_client is not None,
             search_client is not None,
-            blob_service is not None,
+            blob_client is not None,
         )
         return cls(
             settings=settings,
             credential=credential,
-            cosmos=cosmos_client,
+            cosmos_client=cosmos_client,
             cosmos_db=cosmos_db,
-            search=search_client,
-            blob=blob_service,
+            search_client=search_client,
+            blob_client=blob_client,
         )
 
     def shared_credential(self) -> DefaultAzureCredential:
@@ -127,19 +127,19 @@ class AzureClients:
         return self.cosmos_db
 
     def require_search(self) -> SearchClient:
-        if self.search is None:
+        if self.search_client is None:
             raise RuntimeError("Azure AI Search is not configured (set SEARCH_ENDPOINT)")
-        return self.search
+        return self.search_client
 
     def require_blob_container(self) -> ContainerClient:
-        if self.blob is None:
+        if self.blob_client is None:
             raise RuntimeError(
                 "Blob Storage is not configured (set BLOB_ACCOUNT_URL or BLOB_CONNECTION_STRING)"
             )
-        return self.blob.get_container_client(self.settings.blob.container)
+        return self.blob_client.get_container_client(self.settings.blob.container)
 
     async def aclose(self) -> None:
-        for client in (self.search, self.blob, self.cosmos, self.credential):
+        for client in (self.search_client, self.blob_client, self.cosmos_client, self.credential):
             if client is None:
                 continue
             try:

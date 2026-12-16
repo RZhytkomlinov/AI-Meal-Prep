@@ -43,7 +43,6 @@ from __future__ import annotations
 from functools import partial
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.base import BaseStore
@@ -69,13 +68,12 @@ from config.llm import ModelFactory
 from config.settings import Settings
 
 
-def build_workflow(settings: Settings, models: ModelFactory | None = None) -> StateGraph:
+def build_workflow(settings: Settings, models: ModelFactory) -> StateGraph:
     """The uncompiled graph, so tests can inspect its shape.
 
     ``settings`` is injected into every node that needs it, so nothing in the
     graph reaches for global configuration.
     """
-    models = models or ModelFactory(settings)
     workflow = StateGraph(MealPlanState)
     generate_plan_node, swap_meal_node = make_plan_nodes(settings, models)
 
@@ -146,9 +144,9 @@ def build_workflow(settings: Settings, models: ModelFactory | None = None) -> St
 
 def build_graph(
     settings: Settings,
-    checkpointer: BaseCheckpointSaver | None = None,
-    store: BaseStore | None = None,
-    models: ModelFactory | None = None,
+    checkpointer: BaseCheckpointSaver,
+    store: BaseStore,
+    models: ModelFactory,
 ) -> CompiledStateGraph:
     """Compile the graph with the persistence it should use.
 
@@ -156,7 +154,4 @@ def build_graph(
     ``interrupt()`` in the review step cannot be resumed, because there is no
     saved state to resume from.
     """
-    if checkpointer is None:
-        checkpointer = InMemorySaver()
-
     return build_workflow(settings, models).compile(checkpointer=checkpointer, store=store)

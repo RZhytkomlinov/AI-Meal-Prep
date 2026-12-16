@@ -29,7 +29,7 @@ def make_build_grocery_list_node(settings: Settings) -> PlanNode:
     """The grocery-list node, bound to ``settings`` (for the MCP client)."""
 
     async def build_grocery_list_node(
-        state: MealPlanState, config: RunnableConfig | None = None
+        state: MealPlanState, config: RunnableConfig
     ) -> MealPlanState:
         """Price the ingredients that are not already in the pantry."""
         pending = state.get("pending_ingredients") or []
@@ -77,7 +77,7 @@ async def _price_items(
     settings: Settings,
     names: list[str],
     state: MealPlanState,
-    config: RunnableConfig | None = None,
+    config: RunnableConfig,
 ) -> dict[str, float]:
     """Look up prices via the grocery MCP server.
 

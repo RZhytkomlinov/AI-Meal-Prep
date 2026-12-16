@@ -79,16 +79,14 @@ class RecipeIndexer:
         search: SearchClient,
         container: ContainerClient,
         settings: Settings,
-        embedder: Embedder | None = None,
-        extractor: MetadataExtractor | None = None,
+        embedder: Embedder,
+        extractor: MetadataExtractor,
     ) -> None:
         self.search = search
         self.container = container
         self.settings = settings
-        # Injected from the lifespan in the app; the defaults are lazy, so
-        # constructing an indexer still needs no credentials.
-        self.embedder = embedder or Embedder(settings)
-        self.extractor = extractor or MetadataExtractor(settings)
+        self.embedder = embedder
+        self.extractor = extractor
 
     # --- blob ---------------------------------------------------------------
 

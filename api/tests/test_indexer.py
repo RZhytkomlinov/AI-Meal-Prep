@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import pytest
 
+from config.llm import ModelFactory
 from rags.embeddings import Embedder
+from rags.extraction import MetadataExtractor
 from rags.indexer import EmptyDocument, RecipeIndexer, chunk_key, safe_blob_name
 from rags.parsers import UnsupportedFileType
 from tests.fakes import FakeContainerClient, FakeEmbeddings, FakeSearchClient
@@ -58,7 +60,9 @@ def container() -> FakeContainerClient:
 
 @pytest.fixture
 def indexer(search, container, settings, embedder) -> RecipeIndexer:
-    return RecipeIndexer(search, container, settings, embedder)
+    return RecipeIndexer(
+        search, container, settings, embedder, MetadataExtractor(settings, ModelFactory(settings))
+    )
 
 
 async def test_indexes_a_recipe_into_chunk_documents(indexer, search):
@@ -178,7 +182,13 @@ async def test_reindexing_deletes_the_previous_chunks_first(container, settings)
     search = FakeSearchClient(
         documents=[{"id": "doc-1_0", "document_id": "doc-1"}, {"id": "doc-1_1"}]
     )
-    indexer = RecipeIndexer(search, container, settings, _fake_embedder(settings))
+    indexer = RecipeIndexer(
+        search,
+        container,
+        settings,
+        _fake_embedder(settings),
+        MetadataExtractor(settings, ModelFactory(settings)),
+    )
 
     result = await indexer.index_document(
         document_id="doc-1",
@@ -197,7 +207,13 @@ async def test_stale_deletion_filters_server_side(container, settings):
     """Not a client-side scan of search("*"), which missed anything past the
     first page."""
     search = FakeSearchClient(documents=[{"id": "x", "document_id": "doc-1"}])
-    indexer = RecipeIndexer(search, container, settings, _fake_embedder(settings))
+    indexer = RecipeIndexer(
+        search,
+        container,
+        settings,
+        _fake_embedder(settings),
+        MetadataExtractor(settings, ModelFactory(settings)),
+    )
     await indexer.delete_chunks_by_blob("7/carbonara.md")
 
     call = search.search_calls[0]
@@ -206,7 +222,13 @@ async def test_stale_deletion_filters_server_side(container, settings):
 
 async def test_a_quote_in_a_blob_path_is_escaped(container, settings):
     search = FakeSearchClient()
-    indexer = RecipeIndexer(search, container, settings, _fake_embedder(settings))
+    indexer = RecipeIndexer(
+        search,
+        container,
+        settings,
+        _fake_embedder(settings),
+        MetadataExtractor(settings, ModelFactory(settings)),
+    )
     await indexer.delete_chunks_by_blob("7/o'brien.md")
     assert search.search_calls[0]["filter"] == "source_blob eq '7/o''brien.md'"
 
@@ -307,7 +329,13 @@ async def test_content_is_downloaded_when_not_supplied(indexer, container):
 async def test_purge_removes_chunks_and_the_blob(container, settings):
     search = FakeSearchClient(documents=[{"id": "doc-1_0", "document_id": "doc-1"}])
     container.blobs["7/carbonara.md"] = RECIPE.encode()
-    indexer = RecipeIndexer(search, container, settings, _fake_embedder(settings))
+    indexer = RecipeIndexer(
+        search,
+        container,
+        settings,
+        _fake_embedder(settings),
+        MetadataExtractor(settings, ModelFactory(settings)),
+    )
 
     removed = await indexer.purge_document("doc-1", "7/carbonara.md")
     assert removed == 1
@@ -315,7 +343,13 @@ async def test_purge_removes_chunks_and_the_blob(container, settings):
 
 
 async def test_purge_tolerates_an_already_deleted_blob(container, settings):
-    indexer = RecipeIndexer(FakeSearchClient(), container, settings, _fake_embedder(settings))
+    indexer = RecipeIndexer(
+        FakeSearchClient(),
+        container,
+        settings,
+        _fake_embedder(settings),
+        MetadataExtractor(settings, ModelFactory(settings)),
+    )
     assert await indexer.purge_document("doc-1", "7/missing.md") == 0
 
 

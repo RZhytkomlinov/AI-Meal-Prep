@@ -90,12 +90,10 @@ class SearchOutcome:
 
 
 class RecipeRetriever:
-    def __init__(
-        self, search: SearchClient, settings: Settings, embedder: Embedder | None = None
-    ) -> None:
+    def __init__(self, search: SearchClient, settings: Settings, embedder: Embedder) -> None:
         self.search = search
         self.settings = settings
-        self.embedder = embedder or Embedder(settings)
+        self.embedder = embedder
 
     async def search_recipes(
         self,

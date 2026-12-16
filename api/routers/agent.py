@@ -83,14 +83,12 @@ def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> Runn
 
 
 async def _initial_state(
-    user: User, payload: RunRequest, context_repo: AgentContextRepository, store: BaseStore | None
+    user: User, payload: RunRequest, context_repo: AgentContextRepository, store: BaseStore
 ) -> MealPlanState:
     context = await context_repo.load(str(user.id))
 
     memory: list[dict[str, Any]] = context.get("long_term_memory") or []
-    if store is not None:
-        remembered = await recall(store, str(user.id))
-        memory = [*memory, *remembered]
+    memory = [*memory, *await recall(store, str(user.id))]
 
     return {
         "user_id": str(user.id),
@@ -177,7 +175,7 @@ async def run_agent(
     context_repo: AgentContextRepository = Depends(get_agent_context_repo),
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
     graph: CompiledStateGraph = Depends(get_graph),
-    store: BaseStore | None = Depends(get_agent_store),
+    store: BaseStore = Depends(get_agent_store),
 ) -> RunResponse:
     state = await _initial_state(user, payload, context_repo, store)
     config = _run_config(user, payload.session_id, retriever)
@@ -231,7 +229,7 @@ async def stream_agent(
     context_repo: AgentContextRepository = Depends(get_agent_context_repo),
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
     graph: CompiledStateGraph = Depends(get_graph),
-    store: BaseStore | None = Depends(get_agent_store),
+    store: BaseStore = Depends(get_agent_store),
 ) -> EventSourceResponse:
     """Server-Sent Events: node progress, then model tokens, then the result.
 

@@ -14,6 +14,8 @@ fix.
 from __future__ import annotations
 
 import pytest
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
 
 from agent.graph import build_graph, build_workflow
 from agent.nodes.evaluate import blocked_node, evaluate_plan_node, unknown_allergy_terms
@@ -24,6 +26,7 @@ from agent.nodes.router import (
     route_after_human_review,
     route_by_intent,
 )
+from config.llm import ModelFactory
 
 EXPECTED_NODES = {
     "classify_intent",
@@ -82,13 +85,13 @@ def test_allergen_matching_should_not_be_substring_based():
 
 
 def test_graph_compiles_with_expected_nodes(settings):
-    graph = build_graph(settings)
+    graph = build_graph(settings, InMemorySaver(), InMemoryStore(), ModelFactory(settings))
     assert EXPECTED_NODES <= set(graph.get_graph().nodes)
 
 
 def test_there_is_no_path_from_the_guard_straight_to_a_grocery_list(settings):
     """The guard's outcomes are: proceed, retry, or block. Nothing else."""
-    build_workflow(settings)  # raises if an edge references a missing node
+    build_workflow(settings, ModelFactory(settings))  # raises if an edge references a missing node
     outcomes = {
         route_after_evaluation({"valid": True}, settings),
         route_after_evaluation({"valid": False, "retries": 0}, settings),

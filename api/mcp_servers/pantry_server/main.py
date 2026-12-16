@@ -54,14 +54,14 @@ class NotAuthorised(PermissionError):
     """No usable identity on the request."""
 
 
-def _headers(ctx: Context | None) -> dict[str, str]:
+def _headers(ctx: Context) -> dict[str, str]:
     """Headers from the current HTTP request, lower-cased.
 
     Returns an empty dict when there is no HTTP request - over stdio, for
     instance - rather than raising, so the caller decides what that means.
     """
     try:
-        request = ctx.request_context.request  # type: ignore[union-attr]
+        request = ctx.request_context.request
         if request is None:
             return {}
         return {key.lower(): value for key, value in request.headers.items()}
@@ -69,7 +69,7 @@ def _headers(ctx: Context | None) -> dict[str, str]:
         return {}
 
 
-def _caller_user_id(ctx: Context | None, settings: Settings) -> str:
+def _caller_user_id(ctx: Context, settings: Settings) -> str:
     """The authenticated user for this call. Raises if absent or unverified."""
     headers = _headers(ctx)
 

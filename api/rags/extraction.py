@@ -136,9 +136,9 @@ class MetadataExtractor:
     shared ``ModelFactory`` on first use; tests pass a fake factory.
     """
 
-    def __init__(self, settings: Settings, models: ModelFactory | None = None) -> None:
+    def __init__(self, settings: Settings, models: ModelFactory) -> None:
         self.settings = settings
-        self.models = models or ModelFactory(settings)
+        self.models = models
 
     @property
     def llm(self) -> Runnable[LanguageModelInput, RecipeMetadata]:

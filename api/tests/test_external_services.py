@@ -23,8 +23,8 @@ async def test_only_builds_the_requested_clients(settings, monkeypatch):
     only_cosmos = await ExternalServices.create(settings, only={"cosmos"})
     try:
         assert only_cosmos.clients.cosmos_db is not None
-        assert only_cosmos.clients.search is None
-        assert only_cosmos.clients.blob is None
+        assert only_cosmos.clients.search_client is None
+        assert only_cosmos.clients.blob_client is None
     finally:
         await only_cosmos.aclose()
 
@@ -38,7 +38,6 @@ async def test_always_builds_clients_and_models(settings):
         # Optional components are skipped when not asked for.
         assert external.database is None
         assert external.ingestion_queue is None
-        assert external.jwk_client is None
         assert external.graph is None
         assert external.worker is None
     finally:
@@ -52,7 +51,7 @@ async def test_unknown_component_is_a_programming_error(settings):
 
 async def test_unconfigured_services_are_left_unset_not_fatal(settings):
     """The API still boots with nothing configured; /health/ready reports it."""
-    external = await ExternalServices.create(settings, only={"database", "queue", "auth", "graph"})
+    external = await ExternalServices.create(settings, only={"database", "queue", "graph"})
     try:
         assert external.database is None  # no Azure SQL settings
         assert external.ingestion_queue is None  # no Blob settings

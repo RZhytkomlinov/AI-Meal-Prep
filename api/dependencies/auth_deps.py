@@ -38,8 +38,6 @@ _ALGORITHMS = ["RS256"]
 
 def get_jwk_client(external: ExternalServices = Depends(get_external)) -> PyJWKClient:
     """The tenant's JWKS client, built once in ``ExternalServices``."""
-    if external.jwk_client is None:
-        raise RuntimeError("JWKS client not initialised; check the application lifespan")
     return external.jwk_client
 
 

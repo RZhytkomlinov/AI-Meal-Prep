@@ -40,19 +40,18 @@ class IngestionWorker:
         clients: AzureClients,
         database: Database,
         settings: Settings,
-        embedder: Embedder | None = None,
-        extractor: MetadataExtractor | None = None,
-        indexer: RecipeIndexer | None = None,
+        embedder: Embedder,
+        extractor: MetadataExtractor,
     ) -> None:
         self.queue = queue
         self.clients = clients
         self.database = database
         self.settings = settings
-        self.embedder = embedder or Embedder(settings)
-        self.extractor = extractor or MetadataExtractor(settings)
+        self.embedder = embedder
+        self.extractor = extractor
         # Built on first use: ``require_search`` raises if Search is not
         # configured, which should fail a message, not the worker's startup.
-        self._indexer = indexer
+        self._indexer: RecipeIndexer | None = None
         self._stop = asyncio.Event()
 
     def request_stop(self) -> None:

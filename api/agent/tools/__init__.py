@@ -22,7 +22,7 @@ async def get_mcp_tools_for_user(
     return await _get_mcp_tools(settings, server_names, user_id=user_id)
 
 
-def retriever_from_config(config: Mapping[str, Any] | None) -> RecipeRetriever | None:
+def retriever_from_config(config: Mapping[str, Any]) -> RecipeRetriever | None:
     """Pull the recipe retriever out of the run config.
 
     It travels in ``configurable`` rather than in graph state because state is
@@ -30,10 +30,10 @@ def retriever_from_config(config: Mapping[str, Any] | None) -> RecipeRetriever |
     one in state would break persistence the moment the graph suspended for
     the human review step.
     """
-    return ((config or {}).get("configurable") or {}).get("retriever")
+    return (config.get("configurable") or {}).get("retriever")
 
 
-def user_id_from(state: Mapping[str, Any], config: Mapping[str, Any] | None = None) -> str:
+def user_id_from(state: Mapping[str, Any], config: Mapping[str, Any]) -> str:
     """User id from state, falling back to the config.
 
     State is the normal source; the config carries it too so a node reached
@@ -42,15 +42,15 @@ def user_id_from(state: Mapping[str, Any], config: Mapping[str, Any] | None = No
     user_id = str(state.get("user_id") or "")
     if user_id:
         return user_id
-    return str(((config or {}).get("configurable") or {}).get("user_id") or "")
+    return str((config.get("configurable") or {}).get("user_id") or "")
 
 
 async def build_tools(
     settings: Settings,
     *,
     user_id: str,
-    allergies: list[str] | None = None,
-    retriever: RecipeRetriever | None = None,
+    allergies: list[str],
+    retriever: RecipeRetriever | None,
 ) -> list[BaseTool]:
     """The generator's toolset: recipe search plus the MCP tool servers.
 
@@ -68,7 +68,7 @@ async def build_tools(
                 user_id=user_id,
                 # Fixed at construction: the model cannot widen this, so it
                 # cannot retrieve a recipe the user must not eat.
-                exclude_allergens=list(allergies or []),
+                exclude_allergens=list(allergies),
             )
         )
     else:
