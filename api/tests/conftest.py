@@ -17,16 +17,17 @@ from typing import Any
 
 import pytest
 
-# Settings are read at import time by some modules, so the environment has to
-# be in place before the application packages are imported.
-# Point settings at a path that does not exist, so the developer's real
-# api/.env never takes part in a test run. Must happen before any import of
-# config.settings, which resolves the env file at import time.
+# Importing ``main`` builds the app from ``get_settings()``, which reads
+# API_ENV_FILE. Point it at a path that does not exist so the developer's real
+# api/.env never takes part in a test run. Everything else in the suite builds
+# its own ``Settings`` and never touches a dotenv file.
 os.environ["API_ENV_FILE"] = str(Path(__file__).parent / "nonexistent.env")
 os.environ.setdefault("APP_ENV", "local")
 os.environ.setdefault("ENTRA_TENANT_ID", "test-tenant")
 os.environ.setdefault("ENTRA_CLIENT_ID", "test-client-id")
 
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -35,22 +36,13 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.pool import StaticPool
 
-from config.settings import Settings, get_settings
+from config.settings import Settings
 from cruds.user import UserCRUD
 from models.base import Base
 from services.user import UserService
 
 TEST_TENANT = "test-tenant"
 TEST_CLIENT_ID = "test-client-id"
-
-
-@pytest.fixture(autouse=True)
-def _clear_settings_cache():
-    """``get_settings`` is ``lru_cache``d; without this a test that changes the
-    environment would leak its settings into the next test."""
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -113,8 +105,6 @@ def rsa_keypair() -> tuple[Any, Any]:
     public half exercises the real verification path - signature, audience,
     issuer and expiry - without any network access.
     """
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     return private_key, private_key.public_key()
 
@@ -122,8 +112,6 @@ def rsa_keypair() -> tuple[Any, Any]:
 @pytest.fixture
 def make_token(rsa_keypair):
     """Build a signed token, with overridable claims."""
-    import jwt
-
     private_key, _ = rsa_keypair
 
     def _make(**overrides: Any) -> str:
@@ -145,23 +133,18 @@ def make_token(rsa_keypair):
 
 
 @pytest.fixture
-def patched_jwks(rsa_keypair, monkeypatch):
-    """Point the JWKS lookup at the test key instead of login.microsoftonline.com."""
+def patched_jwks(rsa_keypair) -> Any:
+    """A JWKS client that serves the test key instead of login.microsoftonline.com.
+
+    Injected straight into ``verify_token``; nothing is patched.
+    """
     _, public_key = rsa_keypair
 
     class _FakeSigningKey:
         key = public_key
 
     class _FakeJWKClient:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            pass
-
         def get_signing_key_from_jwt(self, token: str) -> _FakeSigningKey:
             return _FakeSigningKey()
 
-    import dependencies.auth_deps as auth_deps
-
-    auth_deps._jwk_client.cache_clear()
-    monkeypatch.setattr(auth_deps, "PyJWKClient", _FakeJWKClient)
-    yield
-    auth_deps._jwk_client.cache_clear()
+    return _FakeJWKClient()

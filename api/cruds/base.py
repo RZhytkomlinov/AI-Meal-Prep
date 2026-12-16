@@ -26,7 +26,7 @@ class CRUDBase(Generic[DatabaseModelT]):
         """Return a list of objects."""
         stmt = select(self.model).offset(skip).limit(limit)
         result = await self.session.execute(stmt)
-        return result.scalars().all()
+        return list(result.scalars().all())
 
     async def create(self, obj_in: dict[str, Any]) -> DatabaseModelT:
         """Create a new DB object from a dict of attributes."""

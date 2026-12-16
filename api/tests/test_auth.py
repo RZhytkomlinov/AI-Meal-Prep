@@ -24,7 +24,7 @@ def entra() -> EntraSettings:
 
 
 def test_valid_token_returns_claims(make_token, patched_jwks, entra):
-    claims = verify_token(make_token(), entra)
+    claims = verify_token(make_token(), entra, patched_jwks)
     assert claims["sub"] == "test-subject-001"
     assert claims["preferred_username"] == "dev@example.com"
 
@@ -33,21 +33,21 @@ def test_expired_token_is_rejected(make_token, patched_jwks, entra):
     past = datetime.now(UTC) - timedelta(hours=2)
     token = make_token(exp=past, iat=past - timedelta(hours=1))
     with pytest.raises(HTTPException) as exc:
-        verify_token(token, entra)
+        verify_token(token, entra, patched_jwks)
     assert exc.value.status_code == 401
 
 
 def test_wrong_audience_is_rejected(make_token, patched_jwks, entra):
     """A token minted for another application must not open this one."""
     with pytest.raises(HTTPException) as exc:
-        verify_token(make_token(aud="some-other-app"), entra)
+        verify_token(make_token(aud="some-other-app"), entra, patched_jwks)
     assert exc.value.status_code == 401
 
 
 def test_wrong_issuer_is_rejected(make_token, patched_jwks, entra):
     token = make_token(iss="https://login.microsoftonline.com/evil-tenant/v2.0")
     with pytest.raises(HTTPException) as exc:
-        verify_token(token, entra)
+        verify_token(token, entra, patched_jwks)
     assert exc.value.status_code == 401
 
 
@@ -59,7 +59,7 @@ def test_token_missing_sub_is_rejected(make_token, patched_jwks, entra):
     payload.pop("sub")
     unsigned = jwt.encode(payload, "x", algorithm="HS256")
     with pytest.raises(HTTPException):
-        verify_token(unsigned, entra)
+        verify_token(unsigned, entra, patched_jwks)
 
 
 def test_hs256_token_is_rejected(patched_jwks, entra):
@@ -78,13 +78,13 @@ def test_hs256_token_is_rejected(patched_jwks, entra):
         algorithm="HS256",
     )
     with pytest.raises(HTTPException) as exc:
-        verify_token(forged, entra)
+        verify_token(forged, entra, patched_jwks)
     assert exc.value.status_code == 401
 
 
 def test_garbage_token_is_rejected(patched_jwks, entra):
     with pytest.raises(HTTPException):
-        verify_token("not.a.token", entra)
+        verify_token("not.a.token", entra, patched_jwks)
 
 
 def test_unconfigured_client_id_is_a_server_error(make_token, patched_jwks):
@@ -92,12 +92,12 @@ def test_unconfigured_client_id_is_a_server_error(make_token, patched_jwks):
     it must not be reported to the caller as an auth failure."""
     unconfigured = EntraSettings(_env_file=None, tenant_id=TEST_TENANT, client_id="")
     with pytest.raises(HTTPException) as exc:
-        verify_token(make_token(), unconfigured)
+        verify_token(make_token(), unconfigured, patched_jwks)
     assert exc.value.status_code == 500
 
 
 def test_error_detail_does_not_leak_internals(make_token, patched_jwks, entra):
     """The first version returned f"Invalid token: {exc}" to the client."""
     with pytest.raises(HTTPException) as exc:
-        verify_token(make_token(aud="other"), entra)
+        verify_token(make_token(aud="other"), entra, patched_jwks)
     assert exc.value.detail == "Invalid or expired token"

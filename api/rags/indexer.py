@@ -23,14 +23,16 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from azure.core.exceptions import ResourceNotFoundError
 from azure.search.documents.aio import SearchClient
+from azure.storage.blob import ContentSettings
 from azure.storage.blob.aio import ContainerClient
 
 from config.logger import logger
 from config.settings import Settings
 from rags.chunking import chunk_file
-from rags.embeddings import embed_documents
-from rags.extraction import RecipeMetadata, extract_metadata
+from rags.embeddings import Embedder
+from rags.extraction import MetadataExtractor, RecipeMetadata
 from rags.parsers import ParseError, UnsupportedFileType, parse
 
 # Search rejects a batch over 1000 documents; vectors make them large, so the
@@ -73,17 +75,22 @@ def chunk_key(document_id: str, index: int) -> str:
 
 class RecipeIndexer:
     def __init__(
-        self, search: SearchClient, container: ContainerClient, settings: Settings
+        self,
+        search: SearchClient,
+        container: ContainerClient,
+        settings: Settings,
+        embedder: Embedder,
+        extractor: MetadataExtractor,
     ) -> None:
         self.search = search
         self.container = container
         self.settings = settings
+        self.embedder = embedder
+        self.extractor = extractor
 
     # --- blob ---------------------------------------------------------------
 
     async def upload_blob(self, blob_path: str, content: bytes, content_type: str | None) -> None:
-        from azure.storage.blob import ContentSettings
-
         await self.container.upload_blob(
             name=blob_path,
             data=content,
@@ -98,8 +105,6 @@ class RecipeIndexer:
         return await stream.readall()
 
     async def delete_blob(self, blob_path: str) -> None:
-        from azure.core.exceptions import ResourceNotFoundError
-
         try:
             await self.container.delete_blob(blob_path)
         except ResourceNotFoundError:
@@ -184,7 +189,7 @@ class RecipeIndexer:
         chunk_counter = 0
 
         for recipe, chunks in recipes:
-            metadata: RecipeMetadata = await extract_metadata(recipe)
+            metadata: RecipeMetadata = await self.extractor.extract(recipe)
             title = metadata.title or recipe.title
             titles.append(title)
 
@@ -218,7 +223,9 @@ class RecipeIndexer:
                 )
                 chunk_counter += 1
 
-        vectors = await embed_documents([document["content"] for document in documents])
+        vectors = await self.embedder.embed_documents(
+            [document["content"] for document in documents]
+        )
         for document, vector in zip(documents, vectors, strict=True):
             document["content_vector"] = vector
 

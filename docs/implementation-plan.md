@@ -63,26 +63,45 @@ Phase 0 is complete; everything below it is the queue.
   allergen-filter cases, and hit@1/recall@k/MRR/nDCG@k across keyword, vector,
   hybrid and semantic modes. Exits non-zero on an allergen leak.
 
-## Phase 2 - Agent correctness (~2 weeks)
+## Phase 2 - Agent correctness (done)
 
-- Pydantic models for `Ingredient`, `Meal`, `DayPlan`, `WeekPlan`,
-  `GroceryItem`; structured output instead of parsing free text.
-- New deterministic `extract_ingredients` node; aggregate quantities, subtract
-  pantry. Fixes the grocery node reading a `_pending_ingredients` key that
-  nothing populates.
-- Allergen guard: normalise ingredients, map through a taxonomy
-  (peanut → satay, groundnut, peanut butter), optional LLM second opinion,
-  and **fail closed** after the retry limit. Makes the two `xfail` tests pass.
-- Route retries back to the node that produced the plan; the "edited" review
-  path saves the user's edits instead of regenerating over them; `clarify`
-  asks a question instead of ending silently.
-- MCP: per-server tool loading (done), identity injected server-side from the
-  transport header, async Cosmos client, real auth between API and servers.
-- Durable checkpointer from `langchain-azure-ai`, replacing the hand-rolled
-  `agent/checkpointer.py`, plus a LangGraph Store for learned preferences.
-- SSE streaming endpoint over `graph.astream` so the UI shows node progress.
-- Node unit tests with a fake chat model; graph routing tests; property tests
-  on the guard.
+- `agent/models.py`: typed `Ingredient`, `Meal`, `DayPlan`, `WeekPlan`,
+  `GroceryItem`, `GroceryList`. The generator is asked for a `WeekPlan` as
+  structured output and the result is validated, instead of the guard calling
+  `json.loads` on whatever text came back.
+- **The guard fails closed.** `route_after_evaluation` returns `blocked`
+  rather than `pass` once the retry budget is exhausted, and `blocked_node`
+  clears the rejected plan from the response so a client that ignores the
+  status field cannot render it. The guard uses `rags.allergens`, so substring
+  matching is gone.
+- Guard feedback names the offending ingredient lines, so a retry has
+  something specific to act on.
+- New deterministic `extract_ingredients` node: aggregates quantities across
+  the week, keeps mismatched units separate, and subtracts pantry stock with
+  one-directional matching - a more specific pantry entry covers a generic
+  ingredient, never the reverse. Fixes the grocery node reading a
+  `_pending_ingredients` key that nothing wrote.
+- Retries return to the node that produced the plan via `origin_node`, so a
+  failed single-meal swap no longer regenerates the whole week.
+- `clarify` asks one question through `interrupt()` and resumes with the
+  answer folded into the request, capped at two rounds. It used to go straight
+  to `END` and return nothing at all.
+- An edited grocery list is saved as the user left it and the total
+  recomputed. The "edited" branch used to loop back into
+  `build_grocery_list`, which rebuilt the list and discarded the edits.
+- MCP identity comes from the `X-User-Id` transport header plus an
+  `X-Internal-Token` shared secret compared with `hmac.compare_digest`. No
+  tool takes `user_id` any more, so the model cannot choose whose pantry it
+  reads.
+- `agent/persistence.py` replaces the hand-rolled Cosmos saver with
+  `langchain-azure-cosmosdb`'s `CosmosDBSaver`, plus `AsyncCosmosDBStore` for
+  preferences learned across runs. Both degrade to in-memory with a warning.
+- `POST /agent/stream`: SSE over
+  `graph.astream(stream_mode=["updates", "messages"])`, emitting node progress
+  and model tokens.
+- Tests: typed models and aggregation, the guard, every routing decision, the
+  review path with `interrupt()` stubbed, ingredient extraction and pantry
+  matching, and MCP identity on both the client and the server side.
 
 ## Phase 3 - Foundry: quality, safety, observability (~1.5 weeks)
 

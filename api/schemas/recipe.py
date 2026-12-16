@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from rags.extraction import DIET_TAGS, MEAL_TYPES
+
 VisibilityLiteral = Literal["private", "public"]
 
 
@@ -100,8 +102,6 @@ class RecipeSearchRequest(BaseModel):
     @field_validator("diet_tags", mode="after")
     @classmethod
     def _known_diet_tags(cls, value: list[str]) -> list[str]:
-        from rags.extraction import DIET_TAGS
-
         unknown = sorted({v.lower() for v in value} - set(DIET_TAGS))
         if unknown:
             raise ValueError(
@@ -112,8 +112,6 @@ class RecipeSearchRequest(BaseModel):
     @field_validator("meal_types", mode="after")
     @classmethod
     def _known_meal_types(cls, value: list[str]) -> list[str]:
-        from rags.extraction import MEAL_TYPES
-
         unknown = sorted({v.lower() for v in value} - set(MEAL_TYPES))
         if unknown:
             raise ValueError(

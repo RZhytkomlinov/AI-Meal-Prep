@@ -1,0 +1,24 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+#
+#   az account show --query id -o tsv            # subscription_id
+#   az ad signed-in-user show --query id -o tsv  # developer_principal_id
+#   az ad signed-in-user show --query userPrincipalName -o tsv
+#   curl -s https://api.ipify.org                # developer_ip_address
+
+subscription_id = "00000000-0000-0000-0000-000000000000"
+
+# Pick these two ONCE. The same name_suffix must go in
+# ../ephemeral/terraform.tfvars, or the ephemeral layer will build a search
+# service under a different name and SEARCH_ENDPOINT will not match.
+project     = "mealplan"
+environment = "dev"
+name_suffix = "ab12cd"
+
+location        = "polandcentral"
+openai_location = "swedencentral"
+
+developer_principal_id = "00000000-0000-0000-0000-000000000000"
+developer_ip_address   = ""
+
+sql_admin_login     = "you@example.com"
+sql_admin_object_id = "00000000-0000-0000-0000-000000000000"

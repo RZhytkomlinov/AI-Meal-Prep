@@ -1,64 +1,89 @@
 """
 MCP client for the tool servers this API consumes.
 
-The first version filtered one combined tool list by name prefix
-(``t.name.startswith("pantry")``), but the tools are called
-``check_stock``/``get_price``/``nutrition_lookup`` - no name starts with a
-server name, so the filter always matched nothing and the
-``or all_tools`` fallback silently handed every tool to every node. Tools are
-now requested per server, which is what the adapter supports.
+Identity travels in transport headers, not tool arguments
+---------------------------------------------------------
+The pantry tools used to take ``user_id`` as a parameter, which means the
+*model* decided whose pantry to read. A prompt injection in an uploaded recipe
+could have asked it to read someone else's. The user id is now set as a header
+on the MCP transport when the client is built, so it is fixed before the model
+runs and there is no argument for it to choose.
+
+That is why the client is built per run rather than once per process: the
+headers differ per user. ``MultiServerMCPClient`` is cheap to construct - it
+holds configuration, and connections are made per ``get_tools`` call.
+
+The servers run ``stateless_http=True``, which matters: with a stateful
+streamable-HTTP session, tool calls can observe the request context of the
+*first* request in the session rather than the current one, which would hand
+a tool the wrong user's identity.
 """
 
 from __future__ import annotations
-
-from functools import lru_cache
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from config.logger import logger
-from config.settings import get_settings
+from config.settings import Settings
+
+SERVER_NAMES = ("nutrition", "pantry", "grocery")
+
+# Headers the servers read. X-Internal-Token proves the call came from this
+# API; X-User-Id says who it is for.
+USER_HEADER = "X-User-Id"
+# A header *name*, not a secret. The token itself comes from settings.
+TOKEN_HEADER = "X-Internal-Token"  # noqa: S105
 
 
-@lru_cache(maxsize=1)
-def get_client() -> MultiServerMCPClient:
-    settings = get_settings()
-    # The user id must never come from the model, so identity travels as a
-    # header on the MCP transport instead of a tool argument.
-    headers = (
-        {"X-Internal-Token": settings.mcp.internal_token} if settings.mcp.internal_token else {}
-    )
-    servers = {
-        "nutrition": {
-            "url": settings.mcp.nutrition_url,
-            "transport": "streamable_http",
-            "headers": headers,
-        },
-        "pantry": {
-            "url": settings.mcp.pantry_url,
-            "transport": "streamable_http",
-            "headers": headers,
-        },
-        "grocery": {
-            "url": settings.mcp.grocery_url,
-            "transport": "streamable_http",
-            "headers": headers,
-        },
+def build_client(settings: Settings, user_id: str) -> MultiServerMCPClient:
+    """One client scoped to one user."""
+    headers = {USER_HEADER: str(user_id)}
+    if settings.mcp.internal_token:
+        headers[TOKEN_HEADER] = settings.mcp.internal_token
+    else:
+        logger.warning(
+            "MCP_INTERNAL_TOKEN is not set; the tool servers cannot verify that "
+            "calls came from this API. Set it, and do not expose the servers "
+            "outside the API's network."
+        )
+
+    urls = {
+        "nutrition": settings.mcp.nutrition_url,
+        "pantry": settings.mcp.pantry_url,
+        "grocery": settings.mcp.grocery_url,
     }
-    return MultiServerMCPClient(servers)
+    return MultiServerMCPClient(
+        {
+            name: {"url": url, "transport": "streamable_http", "headers": headers}
+            for name, url in urls.items()
+        }
+    )
 
 
-async def get_mcp_tools(server_names: list[str]) -> list[BaseTool]:
-    """Collect tools from the named servers only.
+async def get_mcp_tools(
+    settings: Settings, server_names: list[str], *, user_id: str
+) -> list[BaseTool]:
+    """Collect tools from the named servers, bound to one user.
 
-    A server that is down yields no tools and logs; one unavailable price
-    lookup should not take down a whole plan generation.
+    The first version filtered a single combined list by name prefix
+    (``t.name.startswith("pantry")``), but no tool is named after its server -
+    they are ``check_stock``, ``get_price``, ``nutrition_lookup`` - so the
+    filter always matched nothing and an ``or all_tools`` fallback quietly
+    handed every tool to every node.
+
+    A server that is unavailable contributes no tools and logs; one broken
+    price lookup should not fail a whole plan.
     """
-    client = get_client()
+    client = build_client(settings, user_id)
     tools: list[BaseTool] = []
+
     for name in server_names:
+        if name not in SERVER_NAMES:
+            raise ValueError(f"Unknown MCP server {name!r}; expected one of {SERVER_NAMES}")
         try:
             tools.extend(await client.get_tools(server_name=name))
         except Exception:
             logger.exception("MCP server %r unavailable; continuing without its tools", name)
+
     return tools

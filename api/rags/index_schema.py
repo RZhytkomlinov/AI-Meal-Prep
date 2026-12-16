@@ -26,7 +26,10 @@ Field design notes
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from azure.core.credentials import AzureKeyCredential
+from azure.identity import DefaultAzureCredential
 from azure.search.documents.indexes import SearchIndexClient
 from azure.search.documents.indexes.models import (
     CorsOptions,
@@ -51,6 +54,7 @@ from azure.search.documents.indexes.models import (
     VectorSearchProfile,
 )
 
+from config.logger import configure_logging
 from config.settings import SearchSettings, Settings, get_settings
 
 HNSW_CONFIG_NAME = "recipes-hnsw"
@@ -101,7 +105,7 @@ def build_fields(settings: Settings) -> list[SearchField]:
         ),
         SearchField(
             name="content_vector",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),  # type: ignore[operator]
             searchable=True,
             # No reason to ship the raw vector back to the caller.
             retrievable=False,
@@ -111,19 +115,19 @@ def build_fields(settings: Settings) -> list[SearchField]:
         # --- extracted metadata (filters and facets) ---
         SimpleField(
             name="allergens",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[operator]
             filterable=True,
             facetable=True,
         ),
         SimpleField(
             name="diet_tags",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[operator]
             filterable=True,
             facetable=True,
         ),
         SimpleField(
             name="meal_types",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[operator]
             filterable=True,
             facetable=True,
         ),
@@ -217,7 +221,7 @@ def build_scoring_profiles() -> list[ScoringProfile]:
                 FreshnessScoringFunction(
                     field_name="created_at",
                     boost=1.3,
-                    parameters=FreshnessScoringParameters(boosting_duration="P90D"),
+                    parameters=FreshnessScoringParameters(boosting_duration=timedelta(days=90)),
                     interpolation="linear",
                 )
             ],
@@ -226,8 +230,7 @@ def build_scoring_profiles() -> list[ScoringProfile]:
     ]
 
 
-def build_index(settings: Settings | None = None) -> SearchIndex:
-    settings = settings or get_settings()
+def build_index(settings: Settings) -> SearchIndex:
     return SearchIndex(
         name=settings.search.index_name,
         fields=build_fields(settings),
@@ -238,8 +241,8 @@ def build_index(settings: Settings | None = None) -> SearchIndex:
     )
 
 
-def main() -> None:
-    settings = get_settings()
+def main(settings: Settings) -> None:
+    configure_logging(settings)
     if not settings.search.endpoint:
         raise SystemExit("SEARCH_ENDPOINT is not set")
 
@@ -248,18 +251,13 @@ def main() -> None:
     credential = (
         AzureKeyCredential(settings.search.key)
         if settings.search.uses_key
-        else _default_credential()
+        else DefaultAzureCredential()
     )
     client = SearchIndexClient(settings.search.endpoint, credential)
     result = client.create_or_update_index(build_index(settings))
     print(f"Index '{result.name}' created/updated with {len(result.fields)} fields.")
 
 
-def _default_credential():
-    from azure.identity import DefaultAzureCredential
-
-    return DefaultAzureCredential()
-
-
 if __name__ == "__main__":
-    main()
+    # Composition root: this process resolves its settings exactly once.
+    main(get_settings())

@@ -26,8 +26,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from typing import Protocol
+from typing import Any, Protocol
+
+from azure.storage.queue.aio import QueueClient
 
 from config.logger import logger
 from config.settings import Settings
@@ -84,17 +87,15 @@ class StorageQueueBackend:
         self._visibility_timeout = visibility_timeout
 
     @classmethod
-    async def create(cls, settings: Settings) -> StorageQueueBackend:
-        from azure.storage.queue.aio import QueueClient
-
+    async def create(
+        cls, settings: Settings, credential_factory: Callable[[], Any]
+    ) -> StorageQueueBackend:
         name = settings.ingestion.queue_name
         if settings.blob.uses_connection_string:
             client = QueueClient.from_connection_string(
                 settings.blob.connection_string, queue_name=name
             )
         else:
-            from azure.identity.aio import DefaultAzureCredential
-
             if not settings.blob.queue_account_url:
                 raise RuntimeError(
                     "Set BLOB_ACCOUNT_URL or BLOB_CONNECTION_STRING to use the "
@@ -103,7 +104,7 @@ class StorageQueueBackend:
             client = QueueClient(
                 account_url=settings.blob.queue_account_url,
                 queue_name=name,
-                credential=DefaultAzureCredential(),
+                credential=credential_factory(),
             )
 
         try:
@@ -197,11 +198,13 @@ class InProcessQueueBackend:
         return self._queue.qsize()
 
 
-async def create_queue_backend(settings: Settings) -> QueueBackend:
+async def create_queue_backend(
+    settings: Settings, credential_factory: Callable[[], Any]
+) -> QueueBackend:
     if settings.ingestion.use_in_process_queue:
         logger.warning(
             "Using the in-process ingestion queue: work is lost on restart and "
             "does not scale past one replica. Local development only."
         )
         return InProcessQueueBackend()
-    return await StorageQueueBackend.create(settings)
+    return await StorageQueueBackend.create(settings, credential_factory)

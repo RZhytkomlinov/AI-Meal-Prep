@@ -6,18 +6,20 @@ confirmation before committing a grocery list.
 
 Python 3.11 · FastAPI · LangGraph · Azure AI Search · Azure AI Foundry · Azure SQL · Cosmos DB · Blob Storage · MCP
 
-> **Status: Phases 0 and 1 of 5 complete.** Foundation and retrieval are in
-> place. The agent graph runs but has two known safety defects, documented
-> below with failing tests. See
+> **Status: Phases 0-2 of 5 complete.** Foundation, retrieval and agent
+> correctness are in place. See
 > [docs/implementation-plan.md](docs/implementation-plan.md).
 
 ## Why it is built this way
 
-**The allergen check is not a prompt.** A model asked nicely to avoid peanuts
-will usually comply, and "usually" is the wrong standard for an allergy. Plans
-go through `agent/nodes/evaluate.py`, plain Python that inspects the generated
-ingredients and rejects the plan with feedback the generator must act on. The
-constraint is a guarantee, not a suggestion.
+**The allergen check is not a prompt, and it fails closed.** A model asked
+nicely to avoid peanuts will usually comply, and "usually" is the wrong
+standard for an allergy. Plans go through `agent/nodes/evaluate.py`, plain
+Python that matches ingredients against an allergen taxonomy and rejects the
+plan with feedback naming the offending lines. Crucially, there is no path
+from a rejected plan to a returned one: when the retry budget runs out the run
+ends with an explanation and **no plan at all**, rather than releasing the
+last rejected attempt.
 
 **Hard constraints come from the database, never the request.** Allergies are
 read from Azure SQL inside the request handler. A client cannot talk the
@@ -27,9 +29,16 @@ planner out of them.
 an argument, which means the model chose whose pantry to read. Identity
 travels in a transport header instead.
 
-**Grocery lists wait for a human.** Spending money is where an agent should
-stop and ask, so the graph suspends on a LangGraph `interrupt()` and resumes
-once the user approves or edits the list.
+**Grocery lists wait for a human, and edits are kept.** Spending money is
+where an agent should stop and ask, so the graph suspends on a LangGraph
+`interrupt()` and resumes once the user approves or edits the list. An edited
+list is saved as the user left it and the total recomputed — not regenerated
+from the plan, which would quietly discard their changes.
+
+**The shopping list is arithmetic, not generation.** A deterministic node sums
+ingredients across the week, keeps mismatched units apart, and subtracts
+pantry stock with one-directional matching: having "olive oil" covers a recipe
+asking for "oil", but having generic "oil" does not cover "sesame oil".
 
 **Retrieval is chunked by recipe, not by character count.** A fixed window
 cuts an ingredient list in half, and neither half retrieves well. Files are
@@ -53,8 +62,13 @@ React + MSAL  ──token──▶  FastAPI  ──▶  LangGraph agent
                             └─▶ Cosmos DB    plan state, memory, checkpoints
 ```
 
-The graph: classify intent → generate or swap → **allergen guard** (retry on
-failure) → build grocery list → **human review** → finalise.
+The graph: classify intent → generate or swap → **allergen guard** → extract
+ingredients → build grocery list → **human review** → finalise. The guard
+retries the node that produced the plan, or blocks. An ambiguous request goes
+to a clarify step that asks one question and resumes with the answer.
+
+`POST /agent/stream` runs the same graph over Server-Sent Events, emitting
+node progress and model tokens, since a full week takes several model calls.
 
 ## Running it
 

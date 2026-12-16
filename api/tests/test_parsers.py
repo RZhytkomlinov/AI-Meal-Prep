@@ -118,7 +118,9 @@ def test_safe_blob_name_strips_path_components(raw):
     [
         ("pasta.md", "pasta.md"),
         ("my recipe.txt", "my recipe.txt"),
-        ("grandma's stew.md", "grandma_s_stew.md"),
+        # A space is a legal blob-name character and is kept, as in the case
+        # above; only the apostrophe is replaced.
+        ("grandma's stew.md", "grandma_s stew.md"),
         ("café.md", "caf_.md"),
         ("///", "upload"),
         ("", "upload"),

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from azure.core.exceptions import ResourceNotFoundError
+
 
 class FakeAsyncIterator:
     def __init__(self, items: list[Any]) -> None:
@@ -106,15 +108,11 @@ class FakeContainerClient:
         return {"name": name}
 
     async def download_blob(self, name: str) -> FakeBlobStream:
-        from azure.core.exceptions import ResourceNotFoundError
-
         if name not in self.blobs:
             raise ResourceNotFoundError(f"no blob {name}")
         return FakeBlobStream(self.blobs[name])
 
     async def delete_blob(self, name: str) -> None:
-        from azure.core.exceptions import ResourceNotFoundError
-
         if name not in self.blobs:
             raise ResourceNotFoundError(f"no blob {name}")
         del self.blobs[name]
@@ -147,6 +145,19 @@ class FakeQueue:
 
     async def aclose(self) -> None:
         return None
+
+
+class FakeModels:
+    """A ``ModelFactory`` stand-in: every structured request returns ``runnable``."""
+
+    def __init__(self, runnable) -> None:
+        self.runnable = runnable
+
+    def structured(self, schema, *, temperature: float):
+        return self.runnable
+
+    def chat(self, *, temperature: float):
+        return self.runnable
 
 
 class FakeEmbeddings:
