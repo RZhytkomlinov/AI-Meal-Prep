@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from external_services import ExternalServices
+from external_services import ExternalServices, _resolve
 
 
 def test_components_imply_their_dependencies():
-    from external_services import _resolve
-
     assert _resolve({"queue"}) == {"queue", "blob"}
     assert _resolve({"worker"}) == {"worker", "queue", "database", "search", "blob"}
     assert _resolve({"cosmos"}) == {"cosmos"}

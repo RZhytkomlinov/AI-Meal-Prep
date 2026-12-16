@@ -73,6 +73,11 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   stateless). Import-time clients were
   the original sin here: they made tests need live Azure and leaked
   connections.
+- **Imports go at the top of the module, unconditionally.** No function-local
+  imports and no `try: import / except ImportError` - every dependency is
+  declared, so a missing one should fail at startup. An import cycle means the
+  module needs splitting. The one exception is `if TYPE_CHECKING:` in
+  `models/`, where SQLAlchemy relationships refer to each other.
 - **Async SDKs only.** Use `azure.*.aio` clients. A synchronous Azure call in
   an `async def` blocks the whole event loop. Ruff's ASYNC rules are on.
 - **Keyless first.** Prefer `DefaultAzureCredential` over keys and connection

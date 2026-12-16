@@ -35,7 +35,7 @@ from azure.search.documents.aio import SearchClient
 from azure.search.documents.models import QueryType, VectorizedQuery
 
 from config.logger import configure_logging, get_logger
-from config.settings import Settings
+from config.settings import Settings, get_settings
 from evals.metrics import QueryScore, RunSummary, markdown_table
 from external_services import ExternalServices
 from rags.embeddings import Embedder
@@ -312,7 +312,5 @@ def main(settings: Settings) -> None:
 
 
 if __name__ == "__main__":
-    from config.settings import get_settings
-
     # Composition root: this process resolves its settings exactly once.
     main(get_settings())

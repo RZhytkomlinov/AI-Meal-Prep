@@ -32,6 +32,8 @@ from typing import Any
 
 from jwt import PyJWKClient
 
+from agent.graph import build_graph
+from agent.persistence import create_persistence
 from config.clients import AzureClients
 from config.database import Database
 from config.llm import ModelFactory
@@ -40,6 +42,7 @@ from config.settings import Settings
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor
 from rags.ingestion_queue import QueueBackend, create_queue_backend
+from rags.ingestion_worker import IngestionWorker
 
 logger = get_logger("app.external")
 
@@ -160,8 +163,6 @@ class ExternalServices:
         # Local development convenience only: run the worker inside the API so
         # there is one process to start. Deployed, the worker is its own
         # container (python -m rags.worker).
-        from rags.worker import IngestionWorker
-
         self.worker = IngestionWorker(
             queue=self.ingestion_queue,
             clients=self.clients,
@@ -190,9 +191,6 @@ class ExternalServices:
         # import time with a module-level in-memory saver, which meant a paused
         # grocery review could not survive a restart.
         try:
-            from agent.graph import build_graph
-            from agent.persistence import create_persistence
-
             persistence = await create_persistence(self.settings, self._stack)
             self.agent_store = persistence.store
             self.graph = build_graph(

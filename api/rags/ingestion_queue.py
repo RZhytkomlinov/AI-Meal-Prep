@@ -30,6 +30,8 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any, Protocol
 
+from azure.storage.queue.aio import QueueClient
+
 from config.logger import logger
 from config.settings import Settings
 
@@ -88,8 +90,6 @@ class StorageQueueBackend:
     async def create(
         cls, settings: Settings, credential_factory: Callable[[], Any] | None = None
     ) -> StorageQueueBackend:
-        from azure.storage.queue.aio import QueueClient
-
         name = settings.ingestion.queue_name
         if settings.blob.uses_connection_string:
             client = QueueClient.from_connection_string(

@@ -26,6 +26,10 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
+from langchain_azure_cosmosdb import AsyncCosmosDBStore, CosmosDBSaver
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
+
 from config.logger import logger
 from config.settings import Settings
 
@@ -50,9 +54,6 @@ class Persistence:
 
 
 def _in_memory() -> Persistence:
-    from langgraph.checkpoint.memory import InMemorySaver
-    from langgraph.store.memory import InMemoryStore
-
     return Persistence(checkpointer=InMemorySaver(), store=InMemoryStore(), durable=False)
 
 
@@ -67,15 +68,6 @@ async def create_persistence(settings: Settings, stack: AsyncExitStack) -> Persi
         logger.warning(
             "COSMOS_ENDPOINT is not set: using in-memory checkpoints. A paused "
             "grocery review will not survive a restart."
-        )
-        return _in_memory()
-
-    try:
-        from langchain_azure_cosmosdb import CosmosDBSaver
-    except ImportError:
-        logger.warning(
-            "langchain-azure-cosmosdb is not installed (run 'uv sync'): using "
-            "in-memory checkpoints."
         )
         return _in_memory()
 
@@ -111,14 +103,6 @@ async def _create_store(settings: Settings, stack: AsyncExitStack, key: str | No
     ``from_conn_info`` context manager and a plain constructor depending on
     version; an in-memory store is the fallback.
     """
-    try:
-        from langchain_azure_cosmosdb import AsyncCosmosDBStore
-    except ImportError:
-        from langgraph.store.memory import InMemoryStore
-
-        logger.info("No Cosmos store available; learned preferences are in-memory only")
-        return InMemoryStore()
-
     kwargs = {
         "endpoint": settings.cosmos.endpoint,
         "key": key,
@@ -135,8 +119,6 @@ async def _create_store(settings: Settings, stack: AsyncExitStack, key: str | No
     try:
         return AsyncCosmosDBStore(**kwargs)
     except Exception:
-        from langgraph.store.memory import InMemoryStore
-
         logger.exception("Could not open the Cosmos store; using in-memory")
         return InMemoryStore()
 

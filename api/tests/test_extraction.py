@@ -8,6 +8,7 @@ on the model, while cuisine and diet tags are the model's job.
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from rags.chunking import ParsedRecipe
 from rags.extraction import (
@@ -160,8 +161,6 @@ def test_metadata_validators_normalise_lists():
 
 
 def test_metadata_rejects_absurd_numbers():
-    from pydantic import ValidationError
-
     with pytest.raises(ValidationError):
         RecipeMetadata(prep_minutes=-5)
     with pytest.raises(ValidationError):

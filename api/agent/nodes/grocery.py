@@ -19,6 +19,7 @@ from langgraph.types import interrupt
 
 from agent.graph_schemas import GroceryItem, GroceryList
 from agent.state import MealPlanState
+from agent.tools import get_mcp_tools_for_user, user_id_from
 from config.logger import logger
 from config.settings import Settings
 
@@ -82,8 +83,6 @@ async def _price_items(
     A pricing failure must not fail the run: an unpriced list is still a
     usable shopping list, so missing prices come back as None.
     """
-    from agent.tools import get_mcp_tools_for_user, user_id_from
-
     try:
         tools = await get_mcp_tools_for_user(
             settings, ["grocery"], user_id=user_id_from(state, config)

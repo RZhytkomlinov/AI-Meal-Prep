@@ -7,6 +7,7 @@ from typing import Any
 
 from langchain_core.tools import BaseTool
 
+from agent.tools.recipe_search import build_recipe_search_tool
 from config.logger import logger
 from config.settings import Settings
 from mcp_client.client import get_mcp_tools as _get_mcp_tools
@@ -60,8 +61,6 @@ async def build_tools(
     tools.extend(await get_mcp_tools_for_user(settings, ["nutrition", "pantry"], user_id=user_id))
 
     if retriever is not None:
-        from agent.tools.recipe_search import build_recipe_search_tool
-
         tools.append(
             build_recipe_search_tool(
                 retriever,

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import httpx
 
+from mcp_servers.nutrition_server.main import create_server
+from mcp_servers.pantry_server.main import PantryStore
+
 
 async def test_nutrition_tool_uses_the_injected_client(settings):
-    from mcp_servers.nutrition_server.main import create_server
-
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -25,8 +26,6 @@ async def test_nutrition_tool_uses_the_injected_client(settings):
 
 
 async def test_pantry_store_reads_from_the_injected_container():
-    from mcp_servers.pantry_server.main import PantryStore
-
     class FakeContainer:
         async def read_item(self, item, partition_key):
             return {"id": item, "user_id": partition_key, "items": [{"name": "rice"}]}

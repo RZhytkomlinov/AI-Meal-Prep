@@ -12,13 +12,13 @@ from __future__ import annotations
 import pytest
 
 from mcp_client.client import TOKEN_HEADER, USER_HEADER, build_client, get_mcp_tools
+from mcp_servers.pantry_server import main as pantry
+from mcp_servers.pantry_server.main import PantryStore, create_server
 
 
 async def test_no_pantry_tool_accepts_a_user_id_argument(settings):
     """The regression test for the access-control hole. If a user_id parameter
     ever reappears on one of these tools, the model can choose it again."""
-    from mcp_servers.pantry_server.main import PantryStore, create_server
-
     tools = {
         tool.name: tool
         for tool in await create_server(settings, PantryStore(object())).list_tools()
@@ -95,8 +95,6 @@ class _FakeContext:
 
 
 def test_server_reads_the_user_from_the_header(settings, monkeypatch):
-    from mcp_servers.pantry_server import main as pantry
-
     monkeypatch.setattr(settings.mcp, "internal_token", "")
 
     context = _FakeContext({"x-user-id": "99"})
@@ -104,8 +102,6 @@ def test_server_reads_the_user_from_the_header(settings, monkeypatch):
 
 
 def test_server_refuses_a_call_with_no_identity(settings, monkeypatch):
-    from mcp_servers.pantry_server import main as pantry
-
     monkeypatch.setattr(settings.mcp, "internal_token", "")
 
     with pytest.raises(pantry.NotAuthorised):
@@ -113,8 +109,6 @@ def test_server_refuses_a_call_with_no_identity(settings, monkeypatch):
 
 
 def test_server_refuses_a_bad_internal_token(settings, monkeypatch):
-    from mcp_servers.pantry_server import main as pantry
-
     monkeypatch.setattr(settings.mcp, "internal_token", "correct-token")
 
     with pytest.raises(pantry.NotAuthorised, match="internal token"):
@@ -124,8 +118,6 @@ def test_server_refuses_a_bad_internal_token(settings, monkeypatch):
 
 
 def test_server_accepts_a_matching_internal_token(settings, monkeypatch):
-    from mcp_servers.pantry_server import main as pantry
-
     monkeypatch.setattr(settings.mcp, "internal_token", "correct-token")
 
     context = _FakeContext({"x-user-id": "5", "x-internal-token": "correct-token"})
@@ -133,8 +125,6 @@ def test_server_accepts_a_matching_internal_token(settings, monkeypatch):
 
 
 def test_header_lookup_is_case_insensitive(settings, monkeypatch):
-    from mcp_servers.pantry_server import main as pantry
-
     monkeypatch.setattr(settings.mcp, "internal_token", "")
 
     assert pantry._caller_user_id(_FakeContext({"X-User-Id": "3"}), settings) == "3"
@@ -143,8 +133,6 @@ def test_header_lookup_is_case_insensitive(settings, monkeypatch):
 def test_no_http_request_means_no_identity(settings, monkeypatch):
     """Over stdio there are no headers, so there is no identity - and the
     server refuses rather than guessing."""
-    from mcp_servers.pantry_server import main as pantry
-
     monkeypatch.setattr(settings.mcp, "internal_token", "")
 
     with pytest.raises(pantry.NotAuthorised):

@@ -24,6 +24,7 @@ from langchain_core.runnables import RunnableConfig
 
 from agent.graph_schemas import WeekPlan
 from agent.state import MealPlanState
+from agent.tools import build_tools, retriever_from_config, user_id_from
 from config.llm import ModelFactory
 from config.logger import logger
 from config.settings import Settings
@@ -171,8 +172,6 @@ async def _tools_for(
     settings: Settings, state: MealPlanState, config: RunnableConfig | None
 ) -> list:
     """Recipe search plus the MCP tool servers, all bound to this user."""
-    from agent.tools import build_tools, retriever_from_config, user_id_from
-
     return await build_tools(
         settings,
         user_id=user_id_from(state, config),

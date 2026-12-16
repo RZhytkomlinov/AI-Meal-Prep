@@ -30,14 +30,18 @@ network, never on the open internet.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 from typing import Any
 
 from azure.cosmos.aio import ContainerProxy
+from azure.cosmos.exceptions import CosmosResourceNotFoundError
 from mcp.server.fastmcp import Context, FastMCP
 
 from config.logger import configure_logging, get_logger
-from config.settings import Settings
+from config.settings import Settings, get_settings
+from external_services import ExternalServices
+from mcp_servers.runtime import serve
 
 logger = get_logger("mcp.pantry")
 
@@ -95,8 +99,6 @@ class PantryStore:
         self.container = container
 
     async def read(self, user_id: str) -> dict[str, Any]:
-        from azure.cosmos.exceptions import CosmosResourceNotFoundError
-
         try:
             return await self.container.read_item(item="current", partition_key=user_id)
         except CosmosResourceNotFoundError:
@@ -210,9 +212,6 @@ def create_server(settings: Settings, store: PantryStore) -> FastMCP:
 
 
 async def main(settings: Settings) -> None:
-    from external_services import ExternalServices
-    from mcp_servers.runtime import serve
-
     configure_logging(settings)
     # Cosmos only: no Search, Blob, database, queue or graph in this process.
     external = await ExternalServices.create(settings, only={"cosmos"})
@@ -226,9 +225,5 @@ async def main(settings: Settings) -> None:
 
 
 if __name__ == "__main__":
-    import asyncio
-
-    from config.settings import get_settings
-
     # Composition root: this process resolves its settings exactly once.
     asyncio.run(main(get_settings()))

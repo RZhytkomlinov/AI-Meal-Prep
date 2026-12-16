@@ -11,11 +11,14 @@ source, and the placeholder sat in version control looking like a secret.
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 from mcp.server.fastmcp import FastMCP
 
 from config.logger import configure_logging, get_logger
-from config.settings import Settings
+from config.settings import Settings, get_settings
+from mcp_servers.runtime import serve
 
 logger = get_logger("mcp.nutrition")
 
@@ -80,17 +83,11 @@ def create_server(settings: Settings, http_client: httpx.AsyncClient) -> FastMCP
 
 
 async def main(settings: Settings) -> None:
-    from mcp_servers.runtime import serve
-
     configure_logging(settings)
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as http_client:
         await serve(create_server(settings, http_client))
 
 
 if __name__ == "__main__":
-    import asyncio
-
-    from config.settings import get_settings
-
     # Composition root: this process resolves its settings exactly once.
     asyncio.run(main(get_settings()))

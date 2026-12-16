@@ -23,7 +23,9 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from azure.core.exceptions import ResourceNotFoundError
 from azure.search.documents.aio import SearchClient
+from azure.storage.blob import ContentSettings
 from azure.storage.blob.aio import ContainerClient
 
 from config.logger import logger
@@ -91,8 +93,6 @@ class RecipeIndexer:
     # --- blob ---------------------------------------------------------------
 
     async def upload_blob(self, blob_path: str, content: bytes, content_type: str | None) -> None:
-        from azure.storage.blob import ContentSettings
-
         await self.container.upload_blob(
             name=blob_path,
             data=content,
@@ -107,8 +107,6 @@ class RecipeIndexer:
         return await stream.readall()
 
     async def delete_blob(self, blob_path: str) -> None:
-        from azure.core.exceptions import ResourceNotFoundError
-
         try:
             await self.container.delete_blob(blob_path)
         except ResourceNotFoundError:

@@ -7,10 +7,13 @@ with a real store API) when you want this to be more than a demo.
 
 from __future__ import annotations
 
+import asyncio
 import random
 from collections.abc import Mapping
 
 from mcp.server.fastmcp import FastMCP
+
+from mcp_servers.runtime import serve
 
 DEFAULT_PRICE_TABLE: Mapping[str, float] = {
     "chicken breast": 4.50,
@@ -39,8 +42,4 @@ def create_server(price_table: Mapping[str, float] | None = None) -> FastMCP:
 
 
 if __name__ == "__main__":
-    import asyncio
-
-    from mcp_servers.runtime import serve
-
     asyncio.run(serve(create_server()))

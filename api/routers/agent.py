@@ -27,6 +27,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from langgraph.types import Command
 from sse_starlette.sse import EventSourceResponse
 
+from agent.persistence import recall
 from config.logger import logger
 from dependencies.auth_deps import get_current_user
 from dependencies.db_deps import get_agent_store, get_graph
@@ -84,8 +85,6 @@ async def _initial_state(
 
     memory: list[dict[str, Any]] = context.get("long_term_memory") or []
     if store is not None:
-        from agent.persistence import recall
-
         remembered = await recall(store, str(user.id))
         memory = [*memory, *remembered]
 

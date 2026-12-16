@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pytest
 
+from agent.graph import build_graph, build_workflow
 from agent.nodes.evaluate import blocked_node, evaluate_plan_node, unknown_allergy_terms
 from agent.nodes.router import (
     VALID_INTENTS,
@@ -81,16 +82,12 @@ def test_allergen_matching_should_not_be_substring_based():
 
 
 def test_graph_compiles_with_expected_nodes(settings):
-    from agent.graph import build_graph
-
     graph = build_graph(settings)
     assert EXPECTED_NODES <= set(graph.get_graph().nodes)
 
 
 def test_there_is_no_path_from_the_guard_straight_to_a_grocery_list(settings):
     """The guard's outcomes are: proceed, retry, or block. Nothing else."""
-    from agent.graph import build_workflow
-
     build_workflow(settings)  # raises if an edge references a missing node
     outcomes = {
         route_after_evaluation({"valid": True}, settings),

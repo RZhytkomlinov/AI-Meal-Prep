@@ -27,6 +27,7 @@ Field design notes
 from __future__ import annotations
 
 from azure.core.credentials import AzureKeyCredential
+from azure.identity import DefaultAzureCredential
 from azure.search.documents.indexes import SearchIndexClient
 from azure.search.documents.indexes.models import (
     CorsOptions,
@@ -52,7 +53,7 @@ from azure.search.documents.indexes.models import (
 )
 
 from config.logger import configure_logging
-from config.settings import SearchSettings, Settings
+from config.settings import SearchSettings, Settings, get_settings
 
 HNSW_CONFIG_NAME = "recipes-hnsw"
 SCORING_PROFILE_NAME = "recipes-boost"
@@ -248,21 +249,13 @@ def main(settings: Settings) -> None:
     credential = (
         AzureKeyCredential(settings.search.key)
         if settings.search.uses_key
-        else _default_credential()
+        else DefaultAzureCredential()
     )
     client = SearchIndexClient(settings.search.endpoint, credential)
     result = client.create_or_update_index(build_index(settings))
     print(f"Index '{result.name}' created/updated with {len(result.fields)} fields.")
 
 
-def _default_credential():
-    from azure.identity import DefaultAzureCredential
-
-    return DefaultAzureCredential()
-
-
 if __name__ == "__main__":
-    from config.settings import get_settings
-
     # Composition root: this process resolves its settings exactly once.
     main(get_settings())

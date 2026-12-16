@@ -26,6 +26,8 @@ os.environ.setdefault("APP_ENV", "local")
 os.environ.setdefault("ENTRA_TENANT_ID", "test-tenant")
 os.environ.setdefault("ENTRA_CLIENT_ID", "test-client-id")
 
+import jwt
+from cryptography.hazmat.primitives.asymmetric import rsa
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
@@ -103,8 +105,6 @@ def rsa_keypair() -> tuple[Any, Any]:
     public half exercises the real verification path - signature, audience,
     issuer and expiry - without any network access.
     """
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     return private_key, private_key.public_key()
 
@@ -112,8 +112,6 @@ def rsa_keypair() -> tuple[Any, Any]:
 @pytest.fixture
 def make_token(rsa_keypair):
     """Build a signed token, with overridable claims."""
-    import jwt
-
     private_key, _ = rsa_keypair
 
     def _make(**overrides: Any) -> str:

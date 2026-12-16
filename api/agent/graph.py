@@ -43,6 +43,7 @@ from __future__ import annotations
 from functools import partial
 from typing import Any
 
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, StateGraph
 
 from agent.nodes.clarify import make_clarify_node
@@ -154,8 +155,6 @@ def build_graph(
     saved state to resume from.
     """
     if checkpointer is None:
-        from langgraph.checkpoint.memory import InMemorySaver
-
         checkpointer = InMemorySaver()
 
     return build_workflow(settings, models).compile(checkpointer=checkpointer, store=store)

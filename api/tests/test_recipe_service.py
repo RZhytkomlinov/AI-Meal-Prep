@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from cruds.recipe_document import RecipeDocumentCRUD
 from models.recipe_document import IngestionStatus
 from rags.indexer import RecipeIndexer
 from rags.parsers import UnsupportedFileType
@@ -36,8 +37,6 @@ def queue() -> FakeQueue:
 
 @pytest.fixture
 def service(session, container, queue, settings) -> RecipeService:
-    from cruds.recipe_document import RecipeDocumentCRUD
-
     return RecipeService(
         crud=RecipeDocumentCRUD(session),
         indexer=RecipeIndexer(FakeSearchClient(), container, settings),
@@ -99,8 +98,6 @@ async def test_reupload_updates_the_same_row(service, user, queue):
 
 
 async def test_reupload_resets_a_previous_failure(service, user, session):
-    from cruds.recipe_document import RecipeDocumentCRUD
-
     document = await service.accept_upload(
         user=user, filename="carbonara.md", content=RECIPE, content_type=None
     )
@@ -140,8 +137,6 @@ async def test_empty_upload_is_rejected(service, user):
 async def test_a_queue_failure_is_recorded_not_swallowed(session, user, container, settings):
     """The blob and row exist, so this is recoverable - but the user must be
     told the file will not be indexed until it is requeued."""
-    from cruds.recipe_document import RecipeDocumentCRUD
-
     service = RecipeService(
         crud=RecipeDocumentCRUD(session),
         indexer=RecipeIndexer(FakeSearchClient(), container, settings),
@@ -157,8 +152,6 @@ async def test_a_queue_failure_is_recorded_not_swallowed(session, user, containe
 
 
 async def test_requeue_resets_status_and_sends_again(service, user, queue, session):
-    from cruds.recipe_document import RecipeDocumentCRUD
-
     document = await service.accept_upload(
         user=user, filename="carbonara.md", content=RECIPE, content_type=None
     )
@@ -172,8 +165,6 @@ async def test_requeue_resets_status_and_sends_again(service, user, queue, sessi
 
 
 async def test_delete_removes_chunks_blob_and_row(session, user, container, settings, queue):
-    from cruds.recipe_document import RecipeDocumentCRUD
-
     crud = RecipeDocumentCRUD(session)
     search = FakeSearchClient(documents=[{"id": "d_0", "document_id": "d"}])
     service = RecipeService(
@@ -200,8 +191,6 @@ async def test_delete_removes_chunks_blob_and_row(session, user, container, sett
 async def test_documents_are_only_visible_to_their_owner(session, user, user_service, service):
     """Fetching by id alone and checking ownership afterwards is how an
     endpoint leaks another user's document."""
-    from cruds.recipe_document import RecipeDocumentCRUD
-
     document = await service.accept_upload(
         user=user, filename="carbonara.md", content=RECIPE, content_type=None
     )
@@ -213,8 +202,6 @@ async def test_documents_are_only_visible_to_their_owner(session, user, user_ser
 
 
 async def test_list_is_scoped_and_filterable(session, user, user_service, service):
-    from cruds.recipe_document import RecipeDocumentCRUD
-
     await service.accept_upload(user=user, filename="a.md", content=RECIPE, content_type=None)
     await service.accept_upload(user=user, filename="b.md", content=RECIPE, content_type=None)
     other = await user_service.get_or_create_user_from_sso({"sub": "other"})
