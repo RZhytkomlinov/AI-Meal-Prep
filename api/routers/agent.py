@@ -24,10 +24,14 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from langchain_core.runnables import RunnableConfig
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.store.base import BaseStore
 from langgraph.types import Command
 from sse_starlette.sse import EventSourceResponse
 
 from agent.persistence import recall
+from agent.state import MealPlanState
 from config.logger import logger
 from dependencies.auth_deps import get_current_user
 from dependencies.db_deps import get_agent_store, get_graph
@@ -64,7 +68,7 @@ def _thread_id(user: User, session_id: str) -> str:
     return f"{user.id}:{session_id}"
 
 
-def _run_config(user: User, session_id: str, retriever: RecipeRetriever, store: Any) -> dict:
+def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> RunnableConfig:
     return {
         "configurable": {
             "thread_id": _thread_id(user, session_id),
@@ -79,8 +83,8 @@ def _run_config(user: User, session_id: str, retriever: RecipeRetriever, store: 
 
 
 async def _initial_state(
-    user: User, payload: RunRequest, context_repo: AgentContextRepository, store: Any
-) -> dict:
+    user: User, payload: RunRequest, context_repo: AgentContextRepository, store: BaseStore | None
+) -> MealPlanState:
     context = await context_repo.load(str(user.id))
 
     memory: list[dict[str, Any]] = context.get("long_term_memory") or []
@@ -105,7 +109,7 @@ async def _initial_state(
     }
 
 
-def _interrupt_payload(result: dict) -> dict | None:
+def _interrupt_payload(result: dict[str, Any]) -> dict[str, Any] | None:
     interrupts = result.get("__interrupt__")
     if not interrupts:
         return None
@@ -113,7 +117,7 @@ def _interrupt_payload(result: dict) -> dict | None:
     return value if isinstance(value, dict) else {"type": "unknown", "value": value}
 
 
-def _to_response(session_id: str, result: dict) -> RunResponse:
+def _to_response(session_id: str, result: dict[str, Any]) -> RunResponse:
     pending = _interrupt_payload(result)
     attempts = int(result.get("retries", 0) or 0)
 
@@ -151,7 +155,9 @@ def _to_response(session_id: str, result: dict) -> RunResponse:
     )
 
 
-async def _persist(user: User, result: dict, context_repo: AgentContextRepository) -> None:
+async def _persist(
+    user: User, result: dict[str, Any], context_repo: AgentContextRepository
+) -> None:
     """Save a completed run. A blocked run saves nothing."""
     if result.get("blocked"):
         return
@@ -170,11 +176,11 @@ async def run_agent(
     user: User = Depends(get_current_user),
     context_repo: AgentContextRepository = Depends(get_agent_context_repo),
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
-    graph=Depends(get_graph),
-    store=Depends(get_agent_store),
+    graph: CompiledStateGraph = Depends(get_graph),
+    store: BaseStore | None = Depends(get_agent_store),
 ) -> RunResponse:
     state = await _initial_state(user, payload, context_repo, store)
-    config = _run_config(user, payload.session_id, retriever, store)
+    config = _run_config(user, payload.session_id, retriever)
 
     try:
         result = await graph.ainvoke(state, config=config)
@@ -194,8 +200,7 @@ async def resume_agent(
     user: User = Depends(get_current_user),
     context_repo: AgentContextRepository = Depends(get_agent_context_repo),
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
-    graph=Depends(get_graph),
-    store=Depends(get_agent_store),
+    graph: CompiledStateGraph = Depends(get_graph),
 ) -> RunResponse:
     """Continue after a grocery review or a clarifying question."""
     try:
@@ -205,7 +210,7 @@ async def resume_agent(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
 
-    config = _run_config(user, payload.session_id, retriever, store)
+    config = _run_config(user, payload.session_id, retriever)
 
     try:
         result = await graph.ainvoke(Command(resume=resume_value), config=config)
@@ -225,8 +230,8 @@ async def stream_agent(
     user: User = Depends(get_current_user),
     context_repo: AgentContextRepository = Depends(get_agent_context_repo),
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
-    graph=Depends(get_graph),
-    store=Depends(get_agent_store),
+    graph: CompiledStateGraph = Depends(get_graph),
+    store: BaseStore | None = Depends(get_agent_store),
 ) -> EventSourceResponse:
     """Server-Sent Events: node progress, then model tokens, then the result.
 
@@ -234,9 +239,9 @@ async def stream_agent(
     Streaming turns that into visible progress rather than a stalled request.
     """
     state = await _initial_state(user, payload, context_repo, store)
-    config = _run_config(user, payload.session_id, retriever, store)
+    config = _run_config(user, payload.session_id, retriever)
 
-    async def events() -> AsyncIterator[dict]:
+    async def events() -> AsyncIterator[dict[str, str]]:
         final: dict[str, Any] = {}
         try:
             async for mode, chunk in graph.astream(

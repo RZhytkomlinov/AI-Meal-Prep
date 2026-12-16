@@ -11,6 +11,7 @@ from agent.tools.recipe_search import build_recipe_search_tool
 from config.logger import logger
 from config.settings import Settings
 from mcp_client.client import get_mcp_tools as _get_mcp_tools
+from rags.retriever import RecipeRetriever
 
 __all__ = ["build_tools", "get_mcp_tools_for_user", "retriever_from_config", "user_id_from"]
 
@@ -21,7 +22,7 @@ async def get_mcp_tools_for_user(
     return await _get_mcp_tools(settings, server_names, user_id=user_id)
 
 
-def retriever_from_config(config: Mapping[str, Any] | None) -> Any:
+def retriever_from_config(config: Mapping[str, Any] | None) -> RecipeRetriever | None:
     """Pull the recipe retriever out of the run config.
 
     It travels in ``configurable`` rather than in graph state because state is
@@ -49,7 +50,7 @@ async def build_tools(
     *,
     user_id: str,
     allergies: list[str] | None = None,
-    retriever: Any = None,
+    retriever: RecipeRetriever | None = None,
 ) -> list[BaseTool]:
     """The generator's toolset: recipe search plus the MCP tool servers.
 

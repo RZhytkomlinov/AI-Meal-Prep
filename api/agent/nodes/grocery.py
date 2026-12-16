@@ -18,18 +18,19 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
 from agent.graph_schemas import GroceryItem, GroceryList
+from agent.nodes.generate import PlanNode
 from agent.state import MealPlanState
 from agent.tools import get_mcp_tools_for_user, user_id_from
 from config.logger import logger
 from config.settings import Settings
 
 
-def make_build_grocery_list_node(settings: Settings):
+def make_build_grocery_list_node(settings: Settings) -> PlanNode:
     """The grocery-list node, bound to ``settings`` (for the MCP client)."""
 
     async def build_grocery_list_node(
         state: MealPlanState, config: RunnableConfig | None = None
-    ) -> dict:
+    ) -> MealPlanState:
         """Price the ingredients that are not already in the pantry."""
         pending = state.get("pending_ingredients") or []
         already = (state.get("grocery_list") or {}).get("already_in_pantry", [])
@@ -106,7 +107,7 @@ async def _price_items(
     return prices
 
 
-def review_grocery_list_node(state: MealPlanState) -> dict:
+def review_grocery_list_node(state: MealPlanState) -> MealPlanState:
     """Suspend and hand the list back for approval.
 
     Spending money is where an agent should stop and ask. The API returns the
@@ -151,7 +152,7 @@ def review_grocery_list_node(state: MealPlanState) -> dict:
     }
 
 
-def finalize_node(state: MealPlanState) -> dict:
+def finalize_node(state: MealPlanState) -> MealPlanState:
     """Terminal success. Persistence is the API's job, not the graph's."""
     plan = state.get("week_plan") or {}
     grocery = state.get("grocery_list") or {}

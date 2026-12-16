@@ -11,6 +11,8 @@ left unset and reported by ``/health/ready`` rather than crashing startup.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -18,7 +20,7 @@ from main import create_app
 
 
 @pytest.fixture
-def client(settings) -> TestClient:
+def client(settings) -> Iterator[TestClient]:
     with TestClient(create_app(settings)) as test_client:
         yield test_client
 

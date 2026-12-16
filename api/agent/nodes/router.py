@@ -16,10 +16,12 @@ The routing fixes in this file are the substance of the phase:
 
 from __future__ import annotations
 
+from typing import Literal, cast, get_args
+
 from pydantic import BaseModel, Field
 
 from agent.nodes.clarify import MAX_CLARIFICATIONS
-from agent.state import MealPlanState
+from agent.state import AsyncNode, Intent, MealPlanState
 from config.llm import ModelFactory
 from config.logger import logger
 from config.settings import Settings
@@ -31,7 +33,8 @@ class IntentClassification(BaseModel):
     )
 
 
-VALID_INTENTS = ("full_week_plan", "swap_single_meal", "grocery_list", "clarify")
+VALID_INTENTS = get_args(Intent)
+EvaluationRoute = Literal["pass", "retry_generate", "retry_swap", "blocked"]
 
 _ROUTER_PROMPT = """Classify the user's request into exactly one category:
 - full_week_plan: they want a new or updated full week of meals
@@ -42,12 +45,12 @@ _ROUTER_PROMPT = """Classify the user's request into exactly one category:
 Request: {request_text}"""
 
 
-def make_classify_intent_node(settings: Settings, models: ModelFactory):
+def make_classify_intent_node(settings: Settings, models: ModelFactory) -> AsyncNode:
     """The intent classifier, bound to ``settings`` and the shared model factory."""
 
-    async def classify_intent_node(state: MealPlanState) -> dict:
+    async def classify_intent_node(state: MealPlanState) -> MealPlanState:
         try:
-            result: IntentClassification = await models.structured(
+            result = await models.structured(
                 IntentClassification, temperature=settings.llm.router_temperature
             ).ainvoke(_ROUTER_PROMPT.format(request_text=state.get("request_text", "")))
             intent = result.intent.strip().lower()
@@ -67,12 +70,12 @@ def make_classify_intent_node(settings: Settings, models: ModelFactory):
             logger.info("Clarification limit reached; attempting the request as given")
             intent = "full_week_plan"
 
-        return {"intent": intent}
+        return {"intent": cast(Intent, intent)}
 
     return classify_intent_node
 
 
-def route_by_intent(state: MealPlanState) -> str:
+def route_by_intent(state: MealPlanState) -> Intent:
     intent = state.get("intent", "full_week_plan")
 
     # A grocery-only request needs an existing plan to build from.
@@ -83,12 +86,12 @@ def route_by_intent(state: MealPlanState) -> str:
     return intent
 
 
-def route_after_clarify(state: MealPlanState) -> str:
+def route_after_clarify(state: MealPlanState) -> Literal["classify_intent", "blocked"]:
     """Back to classification with the answer, or stop if none came."""
     return "blocked" if state.get("blocked") else "classify_intent"
 
 
-def route_after_evaluation(state: MealPlanState, settings: Settings) -> str:
+def route_after_evaluation(state: MealPlanState, settings: Settings) -> EvaluationRoute:
     """Pass, retry the originating node, or fail closed.
 
     The crucial property: there is no path from a rejected plan to a returned
@@ -108,6 +111,6 @@ def route_after_evaluation(state: MealPlanState, settings: Settings) -> str:
     return "retry_swap" if state.get("origin_node") == "swap_meal" else "retry_generate"
 
 
-def route_after_human_review(state: MealPlanState) -> str:
+def route_after_human_review(state: MealPlanState) -> Literal["finalize"]:
     """Both approval and editing are terminal. Editing used to loop."""
     return "finalize"

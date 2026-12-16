@@ -16,14 +16,16 @@ Three changes from the first version:
 """
 
 import json
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, Protocol
 
 from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 
 from agent.graph_schemas import WeekPlan
-from agent.state import MealPlanState
+from agent.state import MealPlanState, Preference
 from agent.tools import build_tools, retriever_from_config, user_id_from
 from config.llm import ModelFactory
 from config.logger import logger
@@ -78,7 +80,7 @@ def _format_memory(memory: list[dict[str, Any]]) -> str:
     return "; ".join(facts)
 
 
-def _format_preferences(preferences: list[dict[str, Any]]) -> str:
+def _format_preferences(preferences: list[Preference]) -> str:
     if not preferences:
         return "(none recorded)"
     return (
@@ -154,7 +156,7 @@ def extract_week_plan(result: Any) -> WeekPlan | None:
 
 
 async def _run_agent(
-    llm: BaseChatModel, state: MealPlanState, task: str, tools: list
+    llm: BaseChatModel, state: MealPlanState, task: str, tools: list[BaseTool]
 ) -> WeekPlan | None:
     agent = create_agent(llm, tools=tools, response_format=WeekPlan)
     result = await agent.ainvoke(
@@ -170,7 +172,7 @@ async def _run_agent(
 
 async def _tools_for(
     settings: Settings, state: MealPlanState, config: RunnableConfig | None
-) -> list:
+) -> list[BaseTool]:
     """Recipe search plus the MCP tool servers, all bound to this user."""
     return await build_tools(
         settings,
@@ -180,7 +182,13 @@ async def _tools_for(
     )
 
 
-def make_plan_nodes(settings: Settings, models: ModelFactory):
+class PlanNode(Protocol):
+    def __call__(
+        self, state: MealPlanState, config: RunnableConfig | None = None
+    ) -> Awaitable[MealPlanState]: ...
+
+
+def make_plan_nodes(settings: Settings, models: ModelFactory) -> tuple[PlanNode, PlanNode]:
     """The generate and swap nodes, bound to ``settings`` and sharing one model."""
 
     def chat_model() -> BaseChatModel:
@@ -188,7 +196,7 @@ def make_plan_nodes(settings: Settings, models: ModelFactory):
 
     async def generate_plan_node(
         state: MealPlanState, config: RunnableConfig | None = None
-    ) -> dict:
+    ) -> MealPlanState:
         tools = await _tools_for(settings, state, config)
         plan = await _run_agent(chat_model(), state, _FULL_WEEK_TASK, tools)
         retries = state.get("retries", 0) + 1
@@ -211,7 +219,9 @@ def make_plan_nodes(settings: Settings, models: ModelFactory):
             "origin_node": "generate_plan",
         }
 
-    async def swap_meal_node(state: MealPlanState, config: RunnableConfig | None = None) -> dict:
+    async def swap_meal_node(
+        state: MealPlanState, config: RunnableConfig | None = None
+    ) -> MealPlanState:
         tools = await _tools_for(settings, state, config)
         current = state.get("week_plan") or {}
         task = _SWAP_TASK.format(current_plan=json.dumps(current, ensure_ascii=False)[:8000])

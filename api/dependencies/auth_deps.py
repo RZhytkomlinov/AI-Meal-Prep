@@ -14,6 +14,8 @@ Fixes over the first version:
 
 from __future__ import annotations
 
+from typing import Any
+
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -41,7 +43,7 @@ def get_jwk_client(external: ExternalServices = Depends(get_external)) -> PyJWKC
     return external.jwk_client
 
 
-def verify_token(token: str, entra: EntraSettings, jwk_client: PyJWKClient) -> dict:
+def verify_token(token: str, entra: EntraSettings, jwk_client: PyJWKClient) -> dict[str, Any]:
     """Validate signature, audience, issuer and expiry. Raises 401 on failure."""
     if not entra.client_id:
         # Configuration error, not the caller's fault.
@@ -81,7 +83,7 @@ def get_token_claims(
     credentials: HTTPAuthorizationCredentials = Depends(_bearer),
     settings: Settings = Depends(get_app_settings),
     jwk_client: PyJWKClient = Depends(get_jwk_client),
-) -> dict:
+) -> dict[str, Any]:
     """Validated claims, with no database in the dependency graph.
 
     Separate from ``get_current_user`` on purpose. FastAPI resolves
@@ -96,7 +98,7 @@ def get_token_claims(
 
 async def get_current_user(
     request: Request,
-    claims: dict = Depends(get_token_claims),
+    claims: dict[str, Any] = Depends(get_token_claims),
     user_service: UserService = Depends(get_user_service),
 ) -> User:
     """Primary auth dependency: validated token -> application user."""

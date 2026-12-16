@@ -39,14 +39,20 @@ def test_allergen_exclusion_is_a_negated_any():
     assert result == "not allergens/any(a: search.in(a, 'peanut|milk', '|'))"
 
 
+def _built(filters: RecipeFilters) -> str:
+    result = build_filter(filters)
+    assert result is not None
+    return result
+
+
 def test_collection_filters():
-    assert "diet_tags/any(t: search.in(t, 'vegan', '|'))" in build_filter(
+    assert "diet_tags/any(t: search.in(t, 'vegan', '|'))" in _built(
         RecipeFilters(diet_tags=["vegan"])
     )
-    assert "meal_types/any(m: search.in(m, 'dinner', '|'))" in build_filter(
+    assert "meal_types/any(m: search.in(m, 'dinner', '|'))" in _built(
         RecipeFilters(meal_types=["dinner"])
     )
-    assert "search.in(cuisine, 'thai|italian', '|')" in build_filter(
+    assert "search.in(cuisine, 'thai|italian', '|')" in _built(
         RecipeFilters(cuisines=["thai", "italian"])
     )
 
@@ -59,7 +65,7 @@ def test_numeric_filters_keep_documents_with_no_value():
 
 
 def test_clauses_are_combined_with_and():
-    result = build_filter(
+    result = _built(
         RecipeFilters(
             owner_user_id="7",
             include_public=True,
@@ -101,5 +107,6 @@ def test_arbitrary_values_stay_inside_their_literal(value):
     result = build_filter(RecipeFilters(owner_user_id=value))
     # Every quote in the interpolated value is doubled, so the literal cannot
     # be closed early.
+    assert result is not None
     body = result[len("owner_user_id eq '") : -1]
     assert body == value.replace("'", "''")

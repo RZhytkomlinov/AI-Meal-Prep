@@ -98,7 +98,7 @@ def parse_pdf(content: bytes) -> ParsedDocument:
 
     title = None
     try:
-        raw_title = (reader.metadata or {}).get("/Title")
+        raw_title = reader.metadata.title if reader.metadata else None
         if raw_title and str(raw_title).strip():
             title = str(raw_title).strip()
     except Exception as exc:

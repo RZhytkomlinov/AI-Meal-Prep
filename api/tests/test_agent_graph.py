@@ -232,7 +232,7 @@ def test_a_grocery_only_request_with_no_plan_generates_one_first():
 
 
 def test_unknown_intent_falls_back_to_the_main_path():
-    assert route_by_intent({"intent": "nonsense"}) == "nonsense"
+    assert route_by_intent({"intent": "nonsense"}) == "nonsense"  # type: ignore[typeddict-item]
     assert route_by_intent({}) == "full_week_plan"
 
 

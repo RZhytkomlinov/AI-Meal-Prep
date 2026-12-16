@@ -12,37 +12,45 @@ that went in. The human review step could never have resumed through it.
 
 ``langchain-azure-cosmosdb`` provides maintained implementations instead:
 ``CosmosDBSaver`` for checkpoints and ``AsyncCosmosDBStore`` for the store.
-Both fall back to ``DefaultAzureCredential`` when no key is supplied.
+Both are handed the Cosmos client ``AzureClients`` already built, so auth is
+decided and the connection is closed in one place.
 
-Everything here degrades rather than fails. If the package is missing or
-Cosmos is not configured, the graph gets in-memory persistence and the API
+Everything here degrades rather than fails. If Cosmos is unreachable or
+not configured, the graph gets in-memory persistence and the API
 still works - it just loses state on restart, which is acceptable locally and
 loudly logged so it cannot be mistaken for production behaviour.
 """
 
 from __future__ import annotations
 
-from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from typing import Any
 
+from azure.cosmos import PartitionKey
+from azure.cosmos.aio import CosmosClient
 from langchain_azure_cosmosdb import AsyncCosmosDBStore, CosmosDBSaver
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.base import BaseStore
 from langgraph.store.memory import InMemoryStore
 
+from config.clients import AzureClients
 from config.logger import logger
 from config.settings import Settings
 
 CHECKPOINT_CONTAINER = "checkpoints"
 STORE_CONTAINER = "agent_memory"
+# Fixed by ``CosmosDBSaver``: it reads and writes by this key. Terraform's
+# ``checkpoints`` container has to match.
+CHECKPOINT_PARTITION_KEY = "/partition_key"
 
 
 @dataclass(slots=True)
 class Persistence:
     """What the graph needs to be compiled with."""
 
-    checkpointer: Any
-    store: Any
+    checkpointer: BaseCheckpointSaver
+    store: BaseStore
     durable: bool
 
     def describe(self) -> str:
@@ -57,70 +65,53 @@ def _in_memory() -> Persistence:
     return Persistence(checkpointer=InMemorySaver(), store=InMemoryStore(), durable=False)
 
 
-async def create_persistence(settings: Settings, stack: AsyncExitStack) -> Persistence:
-    """Build durable persistence, falling back to in-memory.
+async def create_persistence(settings: Settings, clients: AzureClients) -> Persistence:
+    """Build durable persistence on the shared Cosmos client, or fall back.
 
-    ``stack`` is the application lifespan's exit stack: the async Cosmos saver
-    is an async context manager, so its teardown is registered there rather
-    than left to garbage collection.
+    Nothing is opened here, so there is nothing to close: ``clients`` owns the
+    connection.
     """
-    if not settings.cosmos.endpoint:
+    if clients.cosmos is None:
         logger.warning(
             "COSMOS_ENDPOINT is not set: using in-memory checkpoints. A paused "
             "grocery review will not survive a restart."
         )
         return _in_memory()
 
-    # key=None makes the integration use DefaultAzureCredential.
-    key = settings.cosmos.key or None
-
     try:
-        checkpointer = await stack.enter_async_context(
-            CosmosDBSaver.from_conn_info(
-                endpoint=settings.cosmos.endpoint,
-                key=key,
-                database_name=settings.cosmos.database,
-                container_name=CHECKPOINT_CONTAINER,
-            )
+        # A read when both exist. Creating them needs key auth (the local
+        # emulator); deployed, Terraform owns them.
+        database = await clients.cosmos.create_database_if_not_exists(settings.cosmos.database)
+        container = await database.create_container_if_not_exists(
+            id=CHECKPOINT_CONTAINER,
+            partition_key=PartitionKey(path=CHECKPOINT_PARTITION_KEY),
         )
+        checkpointer = CosmosDBSaver(container)
     except Exception:
         logger.exception("Could not open the Cosmos checkpointer; falling back to in-memory")
         return _in_memory()
 
-    store = await _create_store(settings, stack, key)
+    store = await _create_store(settings, clients.cosmos)
     logger.info("Graph persistence: Cosmos DB (database %s)", settings.cosmos.database)
     return Persistence(checkpointer=checkpointer, store=store, durable=True)
 
 
-async def _create_store(settings: Settings, stack: AsyncExitStack, key: str | None) -> Any:
+async def _create_store(settings: Settings, client: CosmosClient) -> BaseStore:
     """The cross-thread store, for preferences learned across runs.
 
     Separate from the checkpointer on purpose: a checkpoint is one
     conversation's state and is disposable, whereas the store holds facts
     about a user that should outlive any single run.
-
-    Construction is attempted two ways because the integration exposes both a
-    ``from_conn_info`` context manager and a plain constructor depending on
-    version; an in-memory store is the fallback.
     """
-    kwargs = {
-        "endpoint": settings.cosmos.endpoint,
-        "key": key,
-        "database_name": settings.cosmos.database,
-        "container_name": STORE_CONTAINER,
-    }
-
-    if hasattr(AsyncCosmosDBStore, "from_conn_info"):
-        try:
-            return await stack.enter_async_context(AsyncCosmosDBStore.from_conn_info(**kwargs))
-        except Exception:
-            logger.exception("AsyncCosmosDBStore.from_conn_info failed; trying the constructor")
-
     try:
-        return AsyncCosmosDBStore(**kwargs)
+        store = AsyncCosmosDBStore(
+            client, database_name=settings.cosmos.database, container_name=STORE_CONTAINER
+        )
+        await store.setup()
     except Exception:
         logger.exception("Could not open the Cosmos store; using in-memory")
         return InMemoryStore()
+    return store
 
 
 # --- long-term memory helpers ---------------------------------------------
@@ -133,7 +124,7 @@ def memory_namespace(user_id: str) -> tuple[str, str]:
     return (MEMORY_NAMESPACE, str(user_id))
 
 
-async def remember(store: Any, user_id: str, key: str, fact: str) -> None:
+async def remember(store: BaseStore | None, user_id: str, key: str, fact: str) -> None:
     """Record something learned about a user, for future runs."""
     if store is None:
         return
@@ -143,7 +134,7 @@ async def remember(store: Any, user_id: str, key: str, fact: str) -> None:
         logger.exception("Could not write memory %r for user %s", key, user_id)
 
 
-async def recall(store: Any, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
+async def recall(store: BaseStore | None, user_id: str, limit: int = 20) -> list[dict[str, Any]]:
     """Everything remembered about a user, for the generator's prompt."""
     if store is None:
         return []

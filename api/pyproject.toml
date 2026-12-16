@@ -57,7 +57,6 @@ dev = [
     "pytest-asyncio>=0.25.0",
     "pytest-cov>=6.0.0",
     "ruff>=0.9.0",
-    "types-pyjwt>=1.7.1",
 ]
 
 # ---------------------------------------------------------------------------
@@ -114,7 +113,7 @@ warn_unused_ignores = true
 no_implicit_optional = true
 check_untyped_defs = true
 disallow_untyped_defs = false   # tighten per-module as the codebase settles
-exclude = ["alembic/versions/", "mcp_servers/", "\\.venv/"]
+exclude = ["alembic/versions/", "\\.venv/"]
 
 [[tool.mypy.overrides]]
 # These ship without complete type information.
@@ -123,6 +122,12 @@ module = [
     "langgraph.*",
 ]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Tests hand fakes to parameters typed with SDK classes. That is the point of
+# them, so only argument types are relaxed there.
+module = ["tests.*"]
+disable_error_code = ["arg-type"]
 
 
 # ---------------------------------------------------------------------------

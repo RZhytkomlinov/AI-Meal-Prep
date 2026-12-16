@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 
 from fastapi import Depends, Request
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.store.base import BaseStore
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.clients import AzureClients
@@ -51,7 +53,7 @@ async def get_db_session(
         yield session
 
 
-def get_graph(external: ExternalServices = Depends(get_external)):
+def get_graph(external: ExternalServices = Depends(get_external)) -> CompiledStateGraph:
     """The compiled agent graph."""
     if external.graph is None:
         raise RuntimeError(
@@ -61,6 +63,6 @@ def get_graph(external: ExternalServices = Depends(get_external)):
     return external.graph
 
 
-def get_agent_store(external: ExternalServices = Depends(get_external)):
+def get_agent_store(external: ExternalServices = Depends(get_external)) -> BaseStore | None:
     """The long-term memory store, or None if unavailable."""
     return external.agent_store

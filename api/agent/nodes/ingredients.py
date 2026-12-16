@@ -17,6 +17,7 @@ without it.
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from agent.graph_schemas import AggregatedIngredient, WeekPlan, aggregate
 from agent.state import MealPlanState
@@ -48,7 +49,7 @@ def normalise_name(name: str) -> str:
     return " ".join(words).strip()
 
 
-def _pantry_names(pantry: dict | None) -> list[str]:
+def _pantry_names(pantry: dict[str, Any] | None) -> list[str]:
     if not pantry:
         return []
     items = pantry.get("items") or []
@@ -88,7 +89,7 @@ def _matches_pantry(ingredient_name: str, pantry_names: list[str]) -> str | None
     return None
 
 
-def extract_ingredients_node(state: MealPlanState) -> dict:
+def extract_ingredients_node(state: MealPlanState) -> MealPlanState:
     """Aggregate the week's ingredients and remove what is already in stock."""
     raw_plan = state.get("week_plan")
     if not raw_plan:
@@ -103,7 +104,7 @@ def extract_ingredients_node(state: MealPlanState) -> dict:
     aggregated: list[AggregatedIngredient] = aggregate(plan)
     pantry_names = _pantry_names(state.get("pantry"))
 
-    needed: list[dict] = []
+    needed: list[dict[str, Any]] = []
     in_pantry: list[str] = []
 
     for item in aggregated:

@@ -10,8 +10,9 @@ throttled request there failed the whole upload.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
-from typing import Any
+from collections.abc import Awaitable, Callable, Sequence
+from functools import partial
+from typing import Protocol, TypeVar, cast
 
 from langchain.embeddings import init_embeddings
 from tenacity import (
@@ -24,6 +25,16 @@ from tenacity import (
 from config.logger import logger
 from config.settings import Settings
 
+T = TypeVar("T")
+
+
+class EmbeddingModel(Protocol):
+    """The two calls ``Embedder`` makes, so a test fake satisfies the type."""
+
+    async def aembed_documents(self, texts: list[str]) -> list[list[float]]: ...
+
+    async def aembed_query(self, text: str) -> list[float]: ...
+
 
 class EmbeddingError(RuntimeError):
     """Embedding failed after exhausting retries."""
@@ -33,7 +44,7 @@ def _batched(items: Sequence[str], size: int) -> list[list[str]]:
     return [list(items[i : i + size]) for i in range(0, len(items), size)]
 
 
-async def _with_retry(coro_factory, *, attempts: int, what: str):
+async def _with_retry(coro_factory: Callable[[], Awaitable[T]], *, attempts: int, what: str) -> T:
     """Exponential backoff with jitter.
 
     Embedding endpoints throttle with 429s under load, and a fixed-delay retry
@@ -59,14 +70,14 @@ class Embedder:
     pass ``client`` to skip the model entirely.
     """
 
-    def __init__(self, settings: Settings, client: Any = None) -> None:
+    def __init__(self, settings: Settings, client: EmbeddingModel | None = None) -> None:
         self.settings = settings
         self._client = client
 
     @property
-    def client(self) -> Any:
+    def client(self) -> EmbeddingModel:
         if self._client is None:
-            self._client = init_embeddings(self.settings.llm.embedding_model)
+            self._client = cast(EmbeddingModel, init_embeddings(self.settings.llm.embedding_model))
         return self._client
 
     async def embed_documents(
@@ -87,7 +98,7 @@ class Embedder:
 
         for index, batch in enumerate(_batched(texts, size), start=1):
             result = await _with_retry(
-                lambda b=batch: client.aembed_documents(b),
+                partial(client.aembed_documents, batch),
                 attempts=attempts,
                 what=f"embedding batch {index}",
             )

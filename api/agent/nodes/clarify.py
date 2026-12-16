@@ -15,7 +15,7 @@ from __future__ import annotations
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
-from agent.state import MealPlanState
+from agent.state import AsyncNode, MealPlanState
 from config.llm import ModelFactory
 from config.logger import logger
 from config.settings import Settings
@@ -44,10 +44,10 @@ What you already know about them:
 Do not ask about anything listed above - you already have it."""
 
 
-def make_clarify_node(settings: Settings, models: ModelFactory):
+def make_clarify_node(settings: Settings, models: ModelFactory) -> AsyncNode:
     """The clarify node, bound to ``settings`` and the shared model factory."""
 
-    async def clarify_node(state: MealPlanState) -> dict:
+    async def clarify_node(state: MealPlanState) -> MealPlanState:
         """Ask the user one question, then resume with their answer.
 
         The interrupt hands control back to the API, which returns the question
@@ -56,7 +56,7 @@ def make_clarify_node(settings: Settings, models: ModelFactory):
         asked = state.get("clarifications", 0)
 
         try:
-            result: ClarifyingQuestion = await models.structured(
+            result = await models.structured(
                 ClarifyingQuestion, temperature=settings.llm.router_temperature
             ).ainvoke(
                 _PROMPT.format(

@@ -47,7 +47,9 @@ ALTER ROLE db_ddladmin ADD MEMBER [<managed-identity-name>];
 
 ## Cosmos containers
 
-All partitioned by `/user_id`, so one agent run reads a single partition.
+Partitioned by `/user_id`, so one agent run reads a single partition.
+The exception is `checkpoints`, partitioned by `/partition_key` because
+LangGraph's `CosmosDBSaver` requires it.
 
 | Container | Documents |
 |---|---|

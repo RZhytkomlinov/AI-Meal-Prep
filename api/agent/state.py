@@ -20,13 +20,20 @@ Additions over the first version, each fixing a specific defect:
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from operator import add
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 
 from typing_extensions import TypedDict
 
 Intent = Literal["full_week_plan", "swap_single_meal", "grocery_list", "clarify"]
 ReviewStatus = Literal["pending", "approved", "edited"]
+
+
+class Preference(TypedDict):
+    key: str
+    value: str
+    weight: float
 
 
 class MealPlanState(TypedDict, total=False):
@@ -37,7 +44,7 @@ class MealPlanState(TypedDict, total=False):
 
     # --- loaded once at run start: SQL (identity, constraints) + Cosmos (state) ---
     allergies: list[str]  # hard constraints, from the database
-    preferences: list[dict[str, Any]]  # soft signals
+    preferences: list[Preference]  # soft signals
     pantry: dict[str, Any]
     long_term_memory: list[dict[str, Any]]
 
@@ -71,3 +78,9 @@ class MealPlanState(TypedDict, total=False):
 
     # --- misc ---
     messages: Annotated[list[Any], add]
+
+
+class AsyncNode(Protocol):
+    """An async node. LangGraph matches nodes by the parameter name ``state``."""
+
+    def __call__(self, state: MealPlanState) -> Awaitable[MealPlanState]: ...

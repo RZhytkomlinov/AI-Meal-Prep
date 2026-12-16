@@ -28,9 +28,10 @@ import contextlib
 from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from typing import Any
 
 from jwt import PyJWKClient
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.store.base import BaseStore
 
 from agent.graph import build_graph
 from agent.persistence import create_persistence
@@ -50,6 +51,7 @@ COMPONENTS = frozenset({"cosmos", "search", "blob", "database", "queue", "auth",
 
 # What a component cannot work without. Resolved transitively in ``create``.
 _IMPLIES: dict[str, frozenset[str]] = {
+    "graph": frozenset({"cosmos"}),
     "queue": frozenset({"blob"}),
     "worker": frozenset({"queue", "database", "search", "blob"}),
 }
@@ -79,10 +81,10 @@ class ExternalServices:
     database: Database | None = None
     ingestion_queue: QueueBackend | None = None
     jwk_client: PyJWKClient | None = None
-    graph: Any | None = None
-    agent_store: Any | None = None
-    worker: Any | None = None
-    worker_task: asyncio.Task | None = None
+    graph: CompiledStateGraph | None = None
+    agent_store: BaseStore | None = None
+    worker: IngestionWorker | None = None
+    worker_task: asyncio.Task[None] | None = None
     _stack: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
 
     @classmethod
@@ -191,7 +193,7 @@ class ExternalServices:
         # import time with a module-level in-memory saver, which meant a paused
         # grocery review could not survive a restart.
         try:
-            persistence = await create_persistence(self.settings, self._stack)
+            persistence = await create_persistence(self.settings, self.clients)
             self.agent_store = persistence.store
             self.graph = build_graph(
                 self.settings,

@@ -58,7 +58,7 @@ def _feedback(violations: dict[str, list[str]]) -> str:
     )
 
 
-def evaluate_plan_node(state: MealPlanState) -> dict:
+def evaluate_plan_node(state: MealPlanState) -> MealPlanState:
     """Check the plan against the user's hard constraints.
 
     Returns ``valid`` plus, on failure, the violations and the feedback the
@@ -97,7 +97,7 @@ def evaluate_plan_node(state: MealPlanState) -> dict:
     return {"valid": True, "eval_feedback": "", "violations": {}}
 
 
-def blocked_node(state: MealPlanState) -> dict:
+def blocked_node(state: MealPlanState) -> MealPlanState:
     """Terminal state when no safe plan could be produced.
 
     Reached only when the guard rejected every attempt. The run ends here with

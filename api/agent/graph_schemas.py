@@ -22,8 +22,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-MEAL_SLOTS = ("breakfast", "lunch", "dinner")
 MealSlot = Literal["breakfast", "lunch", "dinner"]
+MEAL_SLOTS: tuple[MealSlot, ...] = ("breakfast", "lunch", "dinner")
 
 
 class Ingredient(BaseModel):
@@ -232,9 +232,6 @@ def aggregate(plan: WeekPlan) -> list[AggregatedIngredient]:
 
     for key, aggregated in grouped.items():
         # De-duplicated but order-preserving, so the list reads chronologically.
-        seen: set[str] = set()
-        aggregated.used_in = [
-            label for label in usage[key] if not (label in seen or seen.add(label))
-        ]
+        aggregated.used_in = list(dict.fromkeys(usage[key]))
 
     return sorted(grouped.values(), key=lambda item: item.name)

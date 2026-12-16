@@ -90,10 +90,13 @@ def test_replace_meal_leaves_the_rest_of_the_week_untouched():
     )
     updated = plan.replace_meal("Monday", "dinner", _meal("New", ("z", 3, None)))
 
+    assert updated.days[0].dinner is not None
     assert updated.days[0].dinner.name == "New"
+    assert updated.days[1].dinner is not None
     assert updated.days[1].dinner.name == "Keep"
     # The original is unchanged: mutating state in place makes checkpoint
     # diffs meaningless.
+    assert plan.days[0].dinner is not None
     assert plan.days[0].dinner.name == "Old"
 
 
@@ -181,4 +184,5 @@ def test_week_plan_ignores_unknown_fields():
     plan = WeekPlan.model_validate(
         {"days": [{"day": "Monday", "dinner": {"name": "A", "vibe": "cosy"}}], "era": "old"}
     )
+    assert plan.days[0].dinner is not None
     assert plan.days[0].dinner.name == "A"

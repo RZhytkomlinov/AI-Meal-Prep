@@ -191,17 +191,17 @@ highest-priority task. It found five things:
   opened a database session for every unauthenticated request before
   rejecting it - token validation moved out into `get_token_claims`.
 
-`mypy` is **not** clean: 50 errors, mostly in `tests/`, plus
-`user_id_from(state)` being passed a `MealPlanState` where it wants a dict.
-Only module resolution was ever verified. Worth a pass of its own.
+`uv run mypy .` is clean, `mcp_servers/` included. The one relaxation is
+`arg-type` in `tests/`, where fakes stand in for SDK clients. Keep it clean.
 
 ### Known-uncertain spots, roughly by risk
 
-1. `agent/persistence.py` - `langchain-azure-cosmosdb`'s `CosmosDBSaver`
-   signature came from its docs. `AsyncCosmosDBStore`'s constructor could not
-   be confirmed, so the code tries `from_conn_info`, then the plain
-   constructor, then falls back to in-memory. Check the
-   `Graph persistence: ...` line at startup to see which path was taken.
+1. `agent/persistence.py` - neither Cosmos class has run against Azure.
+   Both get the factory's Cosmos client and fall
+   back to in-memory on failure. `checkpoints` is partitioned on
+   `/partition_key`, unlike the other containers. Terraform does not create its `agent_memory`
+   container (partition key `/prefix`), and nothing calls `remember()` yet.
+   Check the `Graph persistence: ...` line at startup.
 2. `rags/index_schema.py` - written against azure-search-documents **12.x**
    (upper-case `SearchFieldDataType` members, `retrievable` rather than
    `hidden`). Most documentation online still shows the 11.x spelling.

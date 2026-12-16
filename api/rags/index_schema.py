@@ -26,6 +26,8 @@ Field design notes
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from azure.core.credentials import AzureKeyCredential
 from azure.identity import DefaultAzureCredential
 from azure.search.documents.indexes import SearchIndexClient
@@ -103,7 +105,7 @@ def build_fields(settings: Settings) -> list[SearchField]:
         ),
         SearchField(
             name="content_vector",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.SINGLE),  # type: ignore[operator]
             searchable=True,
             # No reason to ship the raw vector back to the caller.
             retrievable=False,
@@ -113,19 +115,19 @@ def build_fields(settings: Settings) -> list[SearchField]:
         # --- extracted metadata (filters and facets) ---
         SimpleField(
             name="allergens",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[operator]
             filterable=True,
             facetable=True,
         ),
         SimpleField(
             name="diet_tags",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[operator]
             filterable=True,
             facetable=True,
         ),
         SimpleField(
             name="meal_types",
-            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),
+            type=SearchFieldDataType.Collection(SearchFieldDataType.STRING),  # type: ignore[operator]
             filterable=True,
             facetable=True,
         ),
@@ -219,7 +221,7 @@ def build_scoring_profiles() -> list[ScoringProfile]:
                 FreshnessScoringFunction(
                     field_name="created_at",
                     boost=1.3,
-                    parameters=FreshnessScoringParameters(boosting_duration="P90D"),
+                    parameters=FreshnessScoringParameters(boosting_duration=timedelta(days=90)),
                     interpolation="linear",
                 )
             ],

@@ -41,10 +41,12 @@ with a module-level ``MemorySaver`` is what made the first version untestable.
 from __future__ import annotations
 
 from functools import partial
-from typing import Any
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+from langgraph.store.base import BaseStore
 
 from agent.nodes.clarify import make_clarify_node
 from agent.nodes.evaluate import blocked_node, evaluate_plan_node
@@ -144,10 +146,10 @@ def build_workflow(settings: Settings, models: ModelFactory | None = None) -> St
 
 def build_graph(
     settings: Settings,
-    checkpointer: Any = None,
-    store: Any = None,
+    checkpointer: BaseCheckpointSaver | None = None,
+    store: BaseStore | None = None,
     models: ModelFactory | None = None,
-):
+) -> CompiledStateGraph:
     """Compile the graph with the persistence it should use.
 
     A checkpointer is not optional in practice: without one, the

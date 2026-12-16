@@ -128,7 +128,6 @@ resource "azurerm_cosmosdb_sql_container" "containers" {
     "pantry",
     "grocery_lists",
     "memory",
-    "checkpoints",
   ])
 
   name                = each.value
@@ -137,6 +136,24 @@ resource "azurerm_cosmosdb_sql_container" "containers" {
   database_name       = azurerm_cosmosdb_sql_database.main.name
   partition_key_paths = ["/user_id"]
   partition_key_kind  = "Hash"
+}
+
+# LangGraph's CosmosDBSaver reads and writes by /partition_key, so checkpoints
+# cannot share the /user_id layout above.
+resource "azurerm_cosmosdb_sql_container" "checkpoints" {
+  name                = "checkpoints"
+  resource_group_name = azurerm_resource_group.main.name
+  account_name        = azurerm_cosmosdb_account.main.name
+  database_name       = azurerm_cosmosdb_sql_database.main.name
+  partition_key_paths = ["/partition_key"]
+  partition_key_kind  = "Hash"
+}
+
+# Same container under a new address. Without this, Terraform could try to
+# create the new one before destroying the old one of the same name.
+moved {
+  from = azurerm_cosmosdb_sql_container.containers["checkpoints"]
+  to   = azurerm_cosmosdb_sql_container.checkpoints
 }
 
 # --- Azure SQL: users, allergies, preferences -------------------------------

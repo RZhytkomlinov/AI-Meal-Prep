@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -257,7 +257,7 @@ class Settings(BaseSettings):
         Environment variables always win over the file. A file that does not
         exist is ignored, which is how tests keep a developer's ``.env`` out.
         """
-        groups = {
+        groups: dict[str, Any] = {
             name: field.annotation(_env_file=env_file)
             for name, field in cls.model_fields.items()
             if isinstance(field.annotation, type) and issubclass(field.annotation, BaseSettings)
