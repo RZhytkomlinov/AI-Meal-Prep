@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import pytest
 
+from rags.embeddings import Embedder
+from rags.extraction import MetadataExtractor
 from rags.indexer import EmptyDocument, RecipeIndexer, chunk_key, safe_blob_name
 from rags.parsers import UnsupportedFileType
 from tests.fakes import FakeContainerClient, FakeEmbeddings, FakeSearchClient
@@ -30,16 +32,17 @@ Boil the pasta until al dente, render the guanciale, combine off the heat.
 """
 
 
-@pytest.fixture(autouse=True)
-def _no_model_calls(monkeypatch, settings):
-    """No LLM and no embedding endpoint: deterministic tagging and fake vectors."""
-    monkeypatch.setattr(settings.ingestion, "extract_metadata", False)
-    monkeypatch.setattr("rags.extraction.get_settings", lambda: settings)
-    monkeypatch.setattr("rags.embeddings.get_settings", lambda: settings)
-    monkeypatch.setattr(
-        "rags.embeddings.get_embeddings",
-        lambda: FakeEmbeddings(settings.llm.embedding_dimensions),
-    )
+@pytest.fixture
+def embedder(settings) -> Embedder:
+    """Fake vectors, injected. No monkeypatching of module state is needed any
+    more: the embedding client is a constructor argument."""
+    return Embedder(FakeEmbeddings(settings.llm.embedding_dimensions), settings)
+
+
+@pytest.fixture
+def extractor(settings) -> MetadataExtractor:
+    """No model, so tagging is deterministic and nothing calls an LLM."""
+    return MetadataExtractor(None, settings)
 
 
 @pytest.fixture
@@ -53,8 +56,8 @@ def container() -> FakeContainerClient:
 
 
 @pytest.fixture
-def indexer(search, container, settings) -> RecipeIndexer:
-    return RecipeIndexer(search, container, settings)
+def indexer(search, container, settings, embedder, extractor) -> RecipeIndexer:
+    return RecipeIndexer(search, container, settings, embedder=embedder, extractor=extractor)
 
 
 async def test_indexes_a_recipe_into_chunk_documents(indexer, search):
@@ -168,13 +171,15 @@ async def test_chunk_ids_are_unique_and_key_safe(indexer, search):
         assert all(character.isalnum() or character in "_-=" for character in key)
 
 
-async def test_reindexing_deletes_the_previous_chunks_first(container, settings):
+async def test_reindexing_deletes_the_previous_chunks_first(
+    container, settings, embedder, extractor
+):
     """Re-uploading a shorter file used to leave orphaned chunks that kept
     matching queries."""
     search = FakeSearchClient(
         documents=[{"id": "doc-1_0", "document_id": "doc-1"}, {"id": "doc-1_1"}]
     )
-    indexer = RecipeIndexer(search, container, settings)
+    indexer = RecipeIndexer(search, container, settings, embedder=embedder, extractor=extractor)
 
     result = await indexer.index_document(
         document_id="doc-1",
@@ -189,20 +194,20 @@ async def test_reindexing_deletes_the_previous_chunks_first(container, settings)
     assert [document["id"] for document in search.deleted] == ["doc-1_0", "doc-1_1"]
 
 
-async def test_stale_deletion_filters_server_side(container, settings):
+async def test_stale_deletion_filters_server_side(container, settings, embedder, extractor):
     """Not a client-side scan of search("*"), which missed anything past the
     first page."""
     search = FakeSearchClient(documents=[{"id": "x", "document_id": "doc-1"}])
-    indexer = RecipeIndexer(search, container, settings)
+    indexer = RecipeIndexer(search, container, settings, embedder=embedder, extractor=extractor)
     await indexer.delete_chunks_by_blob("7/carbonara.md")
 
     call = search.search_calls[0]
     assert call["filter"] == "source_blob eq '7/carbonara.md'"
 
 
-async def test_a_quote_in_a_blob_path_is_escaped(container, settings):
+async def test_a_quote_in_a_blob_path_is_escaped(container, settings, embedder, extractor):
     search = FakeSearchClient()
-    indexer = RecipeIndexer(search, container, settings)
+    indexer = RecipeIndexer(search, container, settings, embedder=embedder, extractor=extractor)
     await indexer.delete_chunks_by_blob("7/o'brien.md")
     assert search.search_calls[0]["filter"] == "source_blob eq '7/o''brien.md'"
 
@@ -214,7 +219,7 @@ async def test_old_chunks_survive_a_failure_before_upload(indexer, search, monke
     async def explode(*_args, **_kwargs):
         raise RuntimeError("embedding endpoint down")
 
-    monkeypatch.setattr("rags.indexer.embed_documents", explode)
+    monkeypatch.setattr(indexer.embedder, "embed_documents", explode)
 
     with pytest.raises(RuntimeError):
         await indexer.index_document(
@@ -300,18 +305,20 @@ async def test_content_is_downloaded_when_not_supplied(indexer, container):
     assert result.chunk_count > 0
 
 
-async def test_purge_removes_chunks_and_the_blob(container, settings):
+async def test_purge_removes_chunks_and_the_blob(container, settings, embedder, extractor):
     search = FakeSearchClient(documents=[{"id": "doc-1_0", "document_id": "doc-1"}])
     container.blobs["7/carbonara.md"] = RECIPE.encode()
-    indexer = RecipeIndexer(search, container, settings)
+    indexer = RecipeIndexer(search, container, settings, embedder=embedder, extractor=extractor)
 
     removed = await indexer.purge_document("doc-1", "7/carbonara.md")
     assert removed == 1
     assert "7/carbonara.md" not in container.blobs
 
 
-async def test_purge_tolerates_an_already_deleted_blob(container, settings):
-    indexer = RecipeIndexer(FakeSearchClient(), container, settings)
+async def test_purge_tolerates_an_already_deleted_blob(container, settings, embedder, extractor):
+    indexer = RecipeIndexer(
+        FakeSearchClient(), container, settings, embedder=embedder, extractor=extractor
+    )
     assert await indexer.purge_document("doc-1", "7/missing.md") == 0
 
 

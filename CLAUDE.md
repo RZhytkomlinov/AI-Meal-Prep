@@ -65,6 +65,15 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `app_lifespan.py` and reached through a dependency. Import-time clients were
   the original sin here: they made tests need live Azure and leaked
   connections.
+- **No ambient settings, and no cached clients.** A module-level
+  `@lru_cache` over `get_settings()` is the same problem wearing a hat: it
+  made the embedding client and the tagging model ambient, so a test could
+  only dodge a live endpoint by monkeypatching a module global. `Embedder`
+  and `MetadataExtractor` take their client and their settings as constructor
+  arguments; `build_embedder` / `build_metadata_extractor` are called once
+  from `app_lifespan.py` (or from a `__main__` entry point, which is that
+  process's composition root). `get_settings()` belongs in those entry points
+  and in the `get_app_settings` dependency - nowhere else.
 - **Async SDKs only.** Use `azure.*.aio` clients. A synchronous Azure call in
   an `async def` blocks the whole event loop. Ruff's ASYNC rules are on.
 - **Keyless first.** Prefer `DefaultAzureCredential` over keys and connection
@@ -121,6 +130,16 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - **Search results are collapsed per recipe.** The index holds several chunks
   per recipe, so the retriever over-fetches and keeps the best chunk per
   `document_id`.
+- **There is no Azure Search indexer, data source or skillset.** `rags/` is a
+  push pipeline: it parses, chunks, tags and embeds in-process, then calls
+  `upload_documents`. The pull model cannot do recipe-aware chunking (its
+  split skill counts characters) and would move allergen tagging into a
+  skillset, so the guard would no longer be deterministic Python. Keep it.
+- **The embedder and the extractor are injected**, into `RecipeIndexer`
+  (`embedder=`, `extractor=`), `RecipeRetriever` (`embedder=`) and
+  `IngestionWorker`. `MetadataExtractor(None, settings)` is the no-model
+  state: deterministic allergen tags, no LLM call. A test uses
+  `Embedder(FakeEmbeddings(...), settings)` and patches nothing.
 - Semantic reranking needs the Basic tier or higher. It is off by default and
   the retriever falls back automatically if the service refuses it.
 
@@ -158,7 +177,7 @@ Phases 3 (tracing, safety, evals) and 4 (deploy, IaC, CI) are not started.
 
 ### The one thing to know first
 
-**The suite now runs: 326 passed, `ruff check` and `ruff format` clean.** Up
+**The suite now runs: 327 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

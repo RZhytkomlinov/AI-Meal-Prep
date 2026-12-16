@@ -14,17 +14,21 @@ Two passes, deliberately split by how much they can be trusted:
 Doing this once per upload rather than per query is the point: a filter on a
 stored field costs nothing at search time, whereas asking the model "is this
 vegan?" during retrieval costs a call per candidate chunk.
+
+``MetadataExtractor`` holds its model and its settings. It replaces a
+module-level ``extract_metadata`` that reached for an ``@lru_cache``d model
+built from ``get_settings()`` - ambient state that a test could only work
+around by monkeypatching a module global.
 """
 
 from __future__ import annotations
 
-from functools import lru_cache
+from typing import Any, Protocol
 
-from langchain.chat_models import init_chat_model
 from pydantic import BaseModel, Field, field_validator
 
 from config.logger import logger
-from config.settings import get_settings
+from config.settings import Settings
 from rags.allergens import CANONICAL_ALLERGENS, detect_allergens, normalise_allergen
 from rags.chunking import ParsedRecipe
 
@@ -106,16 +110,6 @@ not support an answer. For diet_tags and meal_types use only the listed \
 values."""
 
 
-@lru_cache(maxsize=1)
-def _extractor():
-    settings = get_settings()
-    # temperature 0: tagging should be reproducible across runs for the same
-    # input, so the same upload does not get different facets each time.
-    return init_chat_model(settings.llm.chat_model, temperature=0).with_structured_output(
-        RecipeMetadata
-    )
-
-
 def _truncate(text: str, limit: int = 1500) -> str:
     """Keep the prompt bounded. The first part of a method is enough to judge
     cuisine and meal type, and a 40-page PDF must not become one giant call."""
@@ -138,52 +132,113 @@ def deterministic_metadata(recipe: ParsedRecipe) -> RecipeMetadata:
     )
 
 
-async def extract_metadata(recipe: ParsedRecipe) -> RecipeMetadata:
-    """Deterministic allergens, model-inferred everything else.
+class ExtractionModel(Protocol):
+    """The slice of a structured-output chat model actually used."""
 
-    The two allergen sets are **unioned**, never intersected. Missing an
-    allergen is the dangerous direction, so a suspicion from either source is
-    kept; the cost of a false positive is one recipe filtered out of a search.
+    async def ainvoke(self, input: Any, /, *args: Any, **kwargs: Any) -> Any: ...
+
+
+class MetadataExtractor:
+    """Tags one recipe: deterministic allergens, model-inferred everything else.
+
+    ``model`` is ``None`` when the LLM pass is switched off or could not be
+    built, in which case every recipe still gets its deterministic tags. That
+    state is explicit and injectable rather than discovered at the call site,
+    which is the whole reason this is a class: the previous version reached for
+    an ``@lru_cache``d model built from ambient settings, so a test could only
+    avoid a live endpoint by monkeypatching a module global.
     """
-    settings = get_settings()
-    baseline = deterministic_metadata(recipe)
 
-    if not settings.ingestion.extract_metadata:
-        return baseline
+    def __init__(self, model: ExtractionModel | None, settings: Settings) -> None:
+        self.model = model
+        self.settings = settings
 
-    try:
-        inferred: RecipeMetadata = await _extractor().ainvoke(
-            _PROMPT.format(
-                title=recipe.title or "(unknown)",
-                ingredients="\n".join(recipe.ingredients) or "(none listed)",
-                steps=_truncate(recipe.steps or recipe.full_text),
+    @property
+    def enabled(self) -> bool:
+        return self.model is not None and self.settings.ingestion.extract_metadata
+
+    async def extract(self, recipe: ParsedRecipe) -> RecipeMetadata:
+        """Deterministic allergens, model-inferred everything else.
+
+        The two allergen sets are **unioned**, never intersected. Missing an
+        allergen is the dangerous direction, so a suspicion from either source
+        is kept; the cost of a false positive is one recipe filtered out of a
+        search.
+        """
+        baseline = deterministic_metadata(recipe)
+
+        # Bound locally so the type narrows, and so a mid-flight settings
+        # change cannot leave `model` None after the check.
+        model = self.model
+        if model is None or not self.settings.ingestion.extract_metadata:
+            return baseline
+
+        try:
+            inferred: RecipeMetadata = await model.ainvoke(
+                _PROMPT.format(
+                    title=recipe.title or "(unknown)",
+                    ingredients="\n".join(recipe.ingredients) or "(none listed)",
+                    steps=_truncate(recipe.steps or recipe.full_text),
+                )
             )
-        )
-    except Exception:
-        # Tagging is an enhancement; losing it must not fail an upload.
-        logger.exception(
-            "Metadata extraction failed for %r; using deterministic tags", recipe.title
-        )
-        return baseline
+        except Exception:
+            # Tagging is an enhancement; losing it must not fail an upload.
+            logger.exception(
+                "Metadata extraction failed for %r; using deterministic tags", recipe.title
+            )
+            return baseline
 
-    # Normalise whatever the model named onto canonical allergens, then union.
-    model_allergens = {
-        canonical
-        for raw in inferred.suspected_allergens
-        if (canonical := normalise_allergen(raw)) is not None
-    }
-    allergens = sorted(set(baseline.suspected_allergens) | model_allergens)
+        # Normalise whatever the model named onto canonical allergens, then
+        # union.
+        model_allergens = {
+            canonical
+            for raw in inferred.suspected_allergens
+            if (canonical := normalise_allergen(raw)) is not None
+        }
+        allergens = sorted(set(baseline.suspected_allergens) | model_allergens)
 
-    return RecipeMetadata(
-        title=inferred.title or baseline.title,
-        cuisine=inferred.cuisine,
-        # Keep only values from the closed vocabularies; a model will
-        # occasionally invent a tag, and an unknown facet value is noise.
-        diet_tags=[tag for tag in inferred.diet_tags if tag in DIET_TAGS],
-        meal_types=[meal for meal in inferred.meal_types if meal in MEAL_TYPES],
-        suspected_allergens=allergens,
-        # Prefer what the recipe literally stated over the model's reading.
-        prep_minutes=baseline.prep_minutes or inferred.prep_minutes,
-        servings=baseline.servings or inferred.servings,
-        calories_per_serving=inferred.calories_per_serving,
+        return RecipeMetadata(
+            title=inferred.title or baseline.title,
+            cuisine=inferred.cuisine,
+            # Keep only values from the closed vocabularies; a model will
+            # occasionally invent a tag, and an unknown facet value is noise.
+            diet_tags=[tag for tag in inferred.diet_tags if tag in DIET_TAGS],
+            meal_types=[meal for meal in inferred.meal_types if meal in MEAL_TYPES],
+            suspected_allergens=allergens,
+            # Prefer what the recipe literally stated over the model's reading.
+            prep_minutes=baseline.prep_minutes or inferred.prep_minutes,
+            servings=baseline.servings or inferred.servings,
+            calories_per_serving=inferred.calories_per_serving,
+        )
+
+
+def build_metadata_extractor(settings: Settings) -> MetadataExtractor:
+    """Build the tagging model from settings, or an extractor without one.
+
+    Called once from the application lifespan, never at import time. With
+    ``INGEST_EXTRACT_METADATA=false`` no model is built at all, so a deployment
+    that only wants deterministic tags needs no chat deployment to exist.
+    """
+    if not settings.ingestion.extract_metadata:
+        logger.info("Metadata extraction disabled; deterministic tags only")
+        return MetadataExtractor(None, settings)
+
+    from langchain.chat_models import init_chat_model
+
+    # temperature 0: tagging should be reproducible across runs for the same
+    # input, so the same upload does not get different facets each time.
+    model: Any = init_chat_model(settings.llm.chat_model, temperature=0).with_structured_output(
+        RecipeMetadata
     )
+    return MetadataExtractor(model, settings)
+
+
+__all__ = [
+    "DIET_TAGS",
+    "MEAL_TYPES",
+    "ExtractionModel",
+    "MetadataExtractor",
+    "RecipeMetadata",
+    "build_metadata_extractor",
+    "deterministic_metadata",
+]

@@ -28,6 +28,8 @@ from config.database import Database
 from config.logger import get_logger
 from config.settings import Settings, get_settings
 from cruds.recipe_document import RecipeDocumentCRUD
+from rags.embeddings import Embedder, build_embedder
+from rags.extraction import MetadataExtractor, build_metadata_extractor
 from rags.indexer import EmptyDocument, RecipeIndexer
 from rags.ingestion_queue import (
     IngestionMessage,
@@ -51,11 +53,15 @@ class IngestionWorker:
         clients: AzureClients,
         database: Database,
         settings: Settings,
+        embedder: Embedder,
+        extractor: MetadataExtractor,
     ) -> None:
         self.queue = queue
         self.clients = clients
         self.database = database
         self.settings = settings
+        self.embedder = embedder
+        self.extractor = extractor
         self._stop = asyncio.Event()
 
     def request_stop(self) -> None:
@@ -126,6 +132,8 @@ class IngestionWorker:
                 self.clients.require_search(),
                 self.clients.require_blob_container(),
                 self.settings,
+                embedder=self.embedder,
+                extractor=self.extractor,
             )
 
             try:
@@ -177,7 +185,14 @@ async def main() -> None:
     clients = await AzureClients.create(settings)
     database = Database(settings.sql)
     queue = await create_queue_backend(settings)
-    worker = IngestionWorker(queue=queue, clients=clients, database=database, settings=settings)
+    worker = IngestionWorker(
+        queue=queue,
+        clients=clients,
+        database=database,
+        settings=settings,
+        embedder=build_embedder(settings),
+        extractor=build_metadata_extractor(settings),
+    )
 
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

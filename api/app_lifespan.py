@@ -25,6 +25,8 @@ from config.clients import AzureClients
 from config.database import Database
 from config.logger import get_logger
 from config.settings import Settings, get_settings
+from rags.embeddings import build_embedder
+from rags.extraction import build_metadata_extractor
 from rags.ingestion_queue import create_queue_backend
 
 logger = get_logger("app.lifespan")
@@ -38,6 +40,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.azure_clients = None
     app.state.ingestion_queue = None
     app.state.ingestion_worker_task = None
+    app.state.embedder = None
+    app.state.metadata_extractor = None
     app.state.graph = None
     app.state.agent_store = None
 
@@ -49,6 +53,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.warning("Azure SQL not configured; database-backed routes will fail")
 
     app.state.azure_clients = await AzureClients.create(settings)
+
+    # The embedding deployment and the tagging model are long-lived and
+    # settings-derived, so they are built here and injected, like every other
+    # client. Construction reads credentials, which is why neither is built at
+    # import time or cached in its own module.
+    try:
+        app.state.embedder = build_embedder(settings)
+    except Exception:
+        logger.exception(
+            "Could not build the embedding client; search and uploads will fail. "
+            "Check AZURE_OPENAI_ENDPOINT and LLM_EMBEDDING_MODEL"
+        )
+    try:
+        app.state.metadata_extractor = build_metadata_extractor(settings)
+    except Exception:
+        # Tagging is an enhancement: fall back to deterministic allergens
+        # rather than refusing uploads.
+        logger.exception("Could not build the tagging model; using deterministic tags only")
+        from rags.extraction import MetadataExtractor
+
+        app.state.metadata_extractor = MetadataExtractor(None, settings)
 
     # The ingestion queue is only reachable when Blob Storage is configured,
     # since queues live on the same storage account. Upload returns a clear
@@ -66,6 +91,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.ingestion.use_in_process_queue
         and app.state.ingestion_queue is not None
         and app.state.database is not None
+        and app.state.embedder is not None
     ):
         # Local development convenience only: run the worker inside the API so
         # there is one process to start. Deployed, the worker is its own
@@ -77,6 +103,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             clients=app.state.azure_clients,
             database=app.state.database,
             settings=settings,
+            embedder=app.state.embedder,
+            extractor=app.state.metadata_extractor,
         )
         app.state.ingestion_worker_task = asyncio.create_task(worker.run())
         logger.info("In-process ingestion worker started")

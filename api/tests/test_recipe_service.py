@@ -11,10 +11,27 @@ from __future__ import annotations
 import pytest
 
 from models.recipe_document import IngestionStatus
+from rags.embeddings import Embedder
+from rags.extraction import MetadataExtractor
 from rags.indexer import RecipeIndexer
 from rags.parsers import UnsupportedFileType
 from services.recipe_service import RecipeService, UploadTooLarge
-from tests.fakes import FakeContainerClient, FakeQueue, FakeSearchClient
+from tests.fakes import FakeContainerClient, FakeEmbeddings, FakeQueue, FakeSearchClient
+
+
+@pytest.fixture
+def indexer_parts(settings):
+    """The indexer's injected collaborators: fake vectors, no tagging model.
+
+    Upload does not embed anything - the worker does - but the indexer still
+    requires both, and requiring them is the point: nothing reaches for a
+    model through module state any more.
+    """
+    return {
+        "embedder": Embedder(FakeEmbeddings(settings.llm.embedding_dimensions), settings),
+        "extractor": MetadataExtractor(None, settings),
+    }
+
 
 RECIPE = b"# Carbonara\n\n## Ingredients\n- 400g spaghetti\n- 4 egg yolks\n"
 
@@ -35,12 +52,12 @@ def queue() -> FakeQueue:
 
 
 @pytest.fixture
-def service(session, container, queue, settings) -> RecipeService:
+def service(session, container, queue, settings, indexer_parts) -> RecipeService:
     from cruds.recipe_document import RecipeDocumentCRUD
 
     return RecipeService(
         crud=RecipeDocumentCRUD(session),
-        indexer=RecipeIndexer(FakeSearchClient(), container, settings),
+        indexer=RecipeIndexer(FakeSearchClient(), container, settings, **indexer_parts),
         queue=queue,
         settings=settings,
     )
@@ -137,14 +154,16 @@ async def test_empty_upload_is_rejected(service, user):
         await service.accept_upload(user=user, filename="empty.md", content=b"", content_type=None)
 
 
-async def test_a_queue_failure_is_recorded_not_swallowed(session, user, container, settings):
+async def test_a_queue_failure_is_recorded_not_swallowed(
+    session, user, container, settings, indexer_parts
+):
     """The blob and row exist, so this is recoverable - but the user must be
     told the file will not be indexed until it is requeued."""
     from cruds.recipe_document import RecipeDocumentCRUD
 
     service = RecipeService(
         crud=RecipeDocumentCRUD(session),
-        indexer=RecipeIndexer(FakeSearchClient(), container, settings),
+        indexer=RecipeIndexer(FakeSearchClient(), container, settings, **indexer_parts),
         queue=FakeQueue(fail_on_send=True),
         settings=settings,
     )
@@ -171,14 +190,16 @@ async def test_requeue_resets_status_and_sends_again(service, user, queue, sessi
     assert len(queue.sent) == 2
 
 
-async def test_delete_removes_chunks_blob_and_row(session, user, container, settings, queue):
+async def test_delete_removes_chunks_blob_and_row(
+    session, user, container, settings, queue, indexer_parts
+):
     from cruds.recipe_document import RecipeDocumentCRUD
 
     crud = RecipeDocumentCRUD(session)
     search = FakeSearchClient(documents=[{"id": "d_0", "document_id": "d"}])
     service = RecipeService(
         crud=crud,
-        indexer=RecipeIndexer(search, container, settings),
+        indexer=RecipeIndexer(search, container, settings, **indexer_parts),
         queue=queue,
         settings=settings,
     )

@@ -38,7 +38,7 @@ from azure.search.documents.models import QueryType, VectorizedQuery
 from config.logger import get_logger
 from config.settings import Settings, get_settings
 from evals.metrics import QueryScore, RunSummary, markdown_table
-from rags.embeddings import embed_query
+from rags.embeddings import Embedder, build_embedder
 from rags.filters import RecipeFilters, build_filter
 from rags.retriever import DEFAULT_SELECT, RecipeRetriever
 
@@ -83,6 +83,7 @@ async def ingest_corpus(settings: Settings) -> int:
     """
     from azure.storage.blob.aio import BlobServiceClient
 
+    from rags.extraction import build_metadata_extractor
     from rags.indexer import RecipeIndexer
 
     files = sorted(CORPUS_DIR.glob("*.md"))
@@ -102,7 +103,13 @@ async def ingest_corpus(settings: Settings) -> int:
 
     container = blob_service.get_container_client(settings.blob.container)
     search = _search_client(settings)
-    indexer = RecipeIndexer(search, container, settings)
+    indexer = RecipeIndexer(
+        search,
+        container,
+        settings,
+        embedder=build_embedder(settings),
+        extractor=build_metadata_extractor(settings),
+    )
 
     indexed = 0
     try:
@@ -135,7 +142,13 @@ async def ingest_corpus(settings: Settings) -> int:
 
 
 async def _run_query(
-    search: SearchClient, settings: Settings, query: str, mode: str, *, odata: str
+    search: SearchClient,
+    settings: Settings,
+    query: str,
+    mode: str,
+    *,
+    odata: str,
+    embedder: Embedder,
 ) -> list[str]:
     """One query in one mode. Returns document ids, best first, deduplicated."""
     kwargs: dict[str, Any] = {
@@ -145,7 +158,7 @@ async def _run_query(
     }
 
     if mode in {"vector", "hybrid", "semantic"}:
-        vector = await embed_query(query)
+        vector = await embedder.embed_query(query)
         kwargs["vector_queries"] = [
             VectorizedQuery(vector=vector, k_nearest_neighbors=FETCH, fields="content_vector")
         ]
@@ -173,14 +186,21 @@ async def _run_query(
 
 
 async def evaluate_mode(
-    search: SearchClient, settings: Settings, questions: list[dict], mode: str
+    search: SearchClient,
+    settings: Settings,
+    questions: list[dict],
+    mode: str,
+    *,
+    embedder: Embedder,
 ) -> RunSummary:
     odata = build_filter(RecipeFilters(owner_user_id=EVAL_OWNER_ID)) or ""
     summary = RunSummary(mode=mode)
 
     for question in questions:
         try:
-            retrieved = await _run_query(search, settings, question["query"], mode, odata=odata)
+            retrieved = await _run_query(
+                search, settings, question["query"], mode, odata=odata, embedder=embedder
+            )
         except Exception as exc:
             if mode == "semantic":
                 raise SystemExit(
@@ -198,14 +218,14 @@ async def evaluate_mode(
 
 
 async def evaluate_filters(
-    search: SearchClient, settings: Settings, cases: list[dict]
+    search: SearchClient, settings: Settings, cases: list[dict], *, embedder: Embedder
 ) -> tuple[int, list[str]]:
     """Check the allergen filter does and does not exclude what it should.
 
     These are pass/fail, not scored: an allergen leak is not a relevance
     regression, it is a safety bug.
     """
-    retriever = RecipeRetriever(search, settings)
+    retriever = RecipeRetriever(search, settings, embedder=embedder)
     failures: list[str] = []
 
     for case in cases:
@@ -249,18 +269,21 @@ async def main_async(args: argparse.Namespace) -> int:
         raise SystemExit(f"Unknown mode(s): {', '.join(sorted(unknown))}")
 
     search = _search_client(settings)
+    embedder = build_embedder(settings)
     summaries: list[RunSummary] = []
     report: list[str] = []
 
     try:
         for mode in modes:
-            summary = await evaluate_mode(search, settings, questions, mode)
+            summary = await evaluate_mode(search, settings, questions, mode, embedder=embedder)
             summaries.append(summary)
             print(
                 f"  {mode:9} MRR {summary.mean('mrr'):.3f}  recall@5 {summary.mean('recall_at_5'):.3f}"
             )
 
-        total_cases, failures = await evaluate_filters(search, settings, filter_cases)
+        total_cases, failures = await evaluate_filters(
+            search, settings, filter_cases, embedder=embedder
+        )
     finally:
         await search.close()
 
