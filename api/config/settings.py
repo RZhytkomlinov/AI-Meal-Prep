@@ -191,6 +191,36 @@ class LLMSettings(BaseSettings):
     max_plan_retries: int = 3
 
 
+class AzureOpenAISettings(BaseSettings):
+    """The Azure OpenAI account itself, as opposed to which deployments to use.
+
+    These were in ``.env.example`` long before they were in any settings group,
+    which meant they reached nobody: ``langchain-openai`` reads
+    ``AZURE_OPENAI_*`` from the process environment, and nothing here calls
+    ``load_dotenv`` or writes to ``os.environ`` - pydantic-settings parses the
+    file into objects only. So a correctly filled ``api/.env`` still failed
+    with "Missing credentials". The model factories now pass these values
+    explicitly instead of hoping the SDK finds them.
+    """
+
+    model_config = SettingsConfigDict(**_COMMON, env_prefix="AZURE_OPENAI_")
+
+    endpoint: str = ""
+    # Pinned, not "latest": a version bump can change structured-output
+    # behaviour, which is what the tagging model depends on.
+    api_version: str = "2024-10-21"
+    api_key: str = ""
+
+    @property
+    def uses_key(self) -> bool:
+        return bool(self.api_key)
+
+    @property
+    def configured(self) -> bool:
+        """An endpoint is the one thing with no sensible default."""
+        return bool(self.endpoint)
+
+
 class FoundrySettings(BaseSettings):
     """Azure AI Foundry — tracing and evaluation (wired up in a later phase)."""
 
@@ -237,6 +267,7 @@ class Settings(BaseSettings):
     search: SearchSettings = Field(default_factory=SearchSettings)
     blob: BlobSettings = Field(default_factory=BlobSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
+    azure_openai: AzureOpenAISettings = Field(default_factory=AzureOpenAISettings)
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     foundry: FoundrySettings = Field(default_factory=FoundrySettings)
     mcp: MCPSettings = Field(default_factory=MCPSettings)

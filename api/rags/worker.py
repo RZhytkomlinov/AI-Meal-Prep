@@ -204,6 +204,8 @@ async def main() -> None:
         await worker.run()
     finally:
         await queue.aclose()
+        await worker.embedder.aclose()
+        await worker.extractor.aclose()
         await clients.aclose()
         await database.dispose()
 

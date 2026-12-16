@@ -78,6 +78,14 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   an `async def` blocks the whole event loop. Ruff's ASYNC rules are on.
 - **Keyless first.** Prefer `DefaultAzureCredential` over keys and connection
   strings. Settings treat every key as optional; `uses_key` picks the path.
+- **A library must be told its configuration, never left to find it.**
+  `AZURE_OPENAI_*` sat in `.env.example` with no settings group behind it, and
+  `langchain-openai` reads those names from the *process* environment - which
+  `.env` never populates, since nothing here calls `load_dotenv`. The result
+  was "Missing credentials" from a correctly filled `.env`, and no keyless
+  path at all. `config/model_auth.py` now passes `azure_endpoint`,
+  `api_version` and a token provider explicitly. Anything new that wraps an
+  SDK goes the same way: read it from `Settings`, pass it as an argument.
 - **Routers stay thin.** Validation and HTTP concerns only; logic goes in
   `services/`.
 - **Identity is never a model-supplied argument.** An MCP tool must not take
@@ -177,7 +185,7 @@ Phases 3 (tracing, safety, evals) and 4 (deploy, IaC, CI) are not started.
 
 ### The one thing to know first
 
-**The suite now runs: 327 passed, `ruff check` and `ruff format` clean.** Up
+**The suite now runs: 335 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

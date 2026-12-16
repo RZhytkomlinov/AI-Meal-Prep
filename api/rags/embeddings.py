@@ -28,6 +28,7 @@ from tenacity import (
 )
 
 from config.logger import logger
+from config.model_auth import AzureOpenAIAuth, azure_openai_auth
 from config.settings import Settings
 
 
@@ -72,9 +73,18 @@ class Embedder:
     """Wraps one embedding deployment with batching, retries and a dimension
     check. Injected into the indexer and the retriever."""
 
-    def __init__(self, client: EmbeddingClient, settings: Settings) -> None:
+    def __init__(
+        self,
+        client: EmbeddingClient,
+        settings: Settings,
+        *,
+        auth: AzureOpenAIAuth | None = None,
+    ) -> None:
         self.client = client
         self.settings = settings
+        # Held only so the credentials behind the token provider can be closed
+        # on shutdown. A test passes a fake client and no auth.
+        self.auth = auth
 
     async def embed_documents(
         self, texts: Sequence[str], *, batch_size: int | None = None, attempts: int = 4
@@ -123,6 +133,11 @@ class Embedder:
             lambda: self.client.aembed_query(text), attempts=attempts, what="embedding query"
         )
 
+    async def aclose(self) -> None:
+        """Close the credentials behind the token provider, if there are any."""
+        if self.auth is not None:
+            await self.auth.aclose()
+
     async def warm_up(self) -> bool:
         """Embed a trivial string to surface credential and deployment
         problems at startup rather than on a user's first search."""
@@ -143,8 +158,9 @@ def build_embedder(settings: Settings) -> Embedder:
     """
     from langchain.embeddings import init_embeddings
 
-    client: Any = init_embeddings(settings.llm.embedding_model)
-    return Embedder(client, settings)
+    auth = azure_openai_auth(settings, settings.llm.embedding_model)
+    client: Any = init_embeddings(settings.llm.embedding_model, **auth.kwargs)
+    return Embedder(client, settings, auth=auth)
 
 
 __all__ = ["Embedder", "EmbeddingClient", "EmbeddingError", "build_embedder"]

@@ -28,6 +28,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel, Field, field_validator
 
 from config.logger import logger
+from config.model_auth import AzureOpenAIAuth, azure_openai_auth
 from config.settings import Settings
 from rags.allergens import CANONICAL_ALLERGENS, detect_allergens, normalise_allergen
 from rags.chunking import ParsedRecipe
@@ -149,9 +150,21 @@ class MetadataExtractor:
     avoid a live endpoint by monkeypatching a module global.
     """
 
-    def __init__(self, model: ExtractionModel | None, settings: Settings) -> None:
+    def __init__(
+        self,
+        model: ExtractionModel | None,
+        settings: Settings,
+        *,
+        auth: AzureOpenAIAuth | None = None,
+    ) -> None:
         self.model = model
         self.settings = settings
+        self.auth = auth
+
+    async def aclose(self) -> None:
+        """Close the credentials behind the token provider, if there are any."""
+        if self.auth is not None:
+            await self.auth.aclose()
 
     @property
     def enabled(self) -> bool:
@@ -225,12 +238,13 @@ def build_metadata_extractor(settings: Settings) -> MetadataExtractor:
 
     from langchain.chat_models import init_chat_model
 
+    auth = azure_openai_auth(settings, settings.llm.chat_model)
     # temperature 0: tagging should be reproducible across runs for the same
     # input, so the same upload does not get different facets each time.
-    model: Any = init_chat_model(settings.llm.chat_model, temperature=0).with_structured_output(
-        RecipeMetadata
-    )
-    return MetadataExtractor(model, settings)
+    model: Any = init_chat_model(
+        settings.llm.chat_model, temperature=0, **auth.kwargs
+    ).with_structured_output(RecipeMetadata)
+    return MetadataExtractor(model, settings, auth=auth)
 
 
 __all__ = [

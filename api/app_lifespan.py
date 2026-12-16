@@ -149,6 +149,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         if app.state.ingestion_queue is not None:
             await app.state.ingestion_queue.aclose()
+        # These hold the credentials behind the Azure OpenAI token provider.
+        for model_client in (app.state.embedder, app.state.metadata_extractor):
+            if model_client is not None:
+                await model_client.aclose()
         if app.state.azure_clients is not None:
             await app.state.azure_clients.aclose()
         if app.state.database is not None:
