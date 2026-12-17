@@ -17,6 +17,7 @@ from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel
 
+from config.model_auth import AzureOpenAIAuth, azure_openai_auth
 from config.settings import Settings
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
@@ -26,13 +27,31 @@ class ModelFactory:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._cache: dict[tuple[Any, ...], Any] = {}
+        self._auth: AzureOpenAIAuth | None = None
+
+    @property
+    def auth(self) -> AzureOpenAIAuth:
+        """Azure endpoint, API version and credentials, built once.
+
+        Deferred like the models themselves: constructing this builds a
+        ``DefaultAzureCredential``, which the graph and the app must not need.
+        """
+        if self._auth is None:
+            self._auth = azure_openai_auth(self.settings, self.settings.llm.chat_model)
+        return self._auth
+
+    async def aclose(self) -> None:
+        """Close the token credentials, if any were built."""
+        if self._auth is not None:
+            await self._auth.aclose()
+            self._auth = None
 
     def chat(self, *, temperature: float) -> BaseChatModel:
         """The plain chat model, for callers that bind tools or build an agent."""
         key = ("chat", temperature)
         if key not in self._cache:
             self._cache[key] = init_chat_model(
-                self.settings.llm.chat_model, temperature=temperature
+                self.settings.llm.chat_model, temperature=temperature, **self.auth.kwargs
             )
         return cast(BaseChatModel, self._cache[key])
 

@@ -23,6 +23,7 @@ from tenacity import (
 )
 
 from config.logger import logger
+from config.model_auth import AzureOpenAIAuth, azure_openai_auth
 from config.settings import Settings
 
 T = TypeVar("T")
@@ -73,12 +74,23 @@ class Embedder:
     def __init__(self, settings: Settings, client: EmbeddingModel | None = None) -> None:
         self.settings = settings
         self._client = client
+        self._auth: AzureOpenAIAuth | None = None
 
     @property
     def client(self) -> EmbeddingModel:
         if self._client is None:
-            self._client = cast(EmbeddingModel, init_embeddings(self.settings.llm.embedding_model))
+            self._auth = azure_openai_auth(self.settings, self.settings.llm.embedding_model)
+            self._client = cast(
+                EmbeddingModel,
+                init_embeddings(self.settings.llm.embedding_model, **self._auth.kwargs),
+            )
         return self._client
+
+    async def aclose(self) -> None:
+        """Close the token credentials, if the client was ever built."""
+        if self._auth is not None:
+            await self._auth.aclose()
+            self._auth = None
 
     async def embed_documents(
         self, texts: Sequence[str], *, batch_size: int | None = None, attempts: int = 4

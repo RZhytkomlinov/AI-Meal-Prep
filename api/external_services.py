@@ -105,11 +105,16 @@ class ExternalServices:
             stack.push_async_callback(clients.aclose)
 
             models = ModelFactory(settings)
+            stack.push_async_callback(models.aclose)
+
+            embedder = Embedder(settings)
+            stack.push_async_callback(embedder.aclose)
+
             external = cls(
                 settings=settings,
                 clients=clients,
                 models=models,
-                embedder=Embedder(settings),
+                embedder=embedder,
                 extractor=MetadataExtractor(settings, models),
                 jwk_client=PyJWKClient(settings.entra.jwks_url, cache_keys=True, lifespan=3600),
                 _stack=stack,
