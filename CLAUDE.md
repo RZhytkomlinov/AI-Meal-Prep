@@ -195,7 +195,7 @@ Phases 3 (tracing, safety, evals) and 4 (deploy, IaC, CI) are not started.
 
 ### The one thing to know first
 
-**The suite now runs: 326 passed, `ruff check` and `ruff format` clean.** Up
+**The suite now runs: 349 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
@@ -217,6 +217,15 @@ highest-priority task. It found five things:
 
 `uv run mypy .` is clean, `mcp_servers/` included. The one relaxation is
 `arg-type` in `tests/`, where fakes stand in for SDK clients. Keep it clean.
+
+**A stale virtualenv can fake type errors.** `types-pyjwt` and
+`types-cryptography` were sitting in `.venv` without being in `uv.lock`, and a
+stub package overrides the library's own `py.typed`, so mypy checked PyJWT
+2.13 against the 1.7 API: three errors claiming `jwt` has no `PyJWKClient`
+(added in 2.0) and that `encode` returns `bytes` (it returned `str` from 2.0).
+Both libraries ship their own types now and neither stub is a dependency.
+`uv sync` removes them. Check that before believing a type error in code that
+has not changed.
 
 ### Known-uncertain spots, roughly by risk
 
@@ -278,14 +287,25 @@ highest-priority task. It found five things:
   the tell. Fix for the session, as administrator:
   `netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4` (restore with
   `35 4`).
-- No CI. No tracing. No eval numbers recorded anywhere - `evals/` can now
-  produce them against live infrastructure but has not been run.
+- **The eval numbers are recorded** in `api/evals/results.md` and the
+  README: 40 questions over the 23-recipe corpus, where vector retrieval
+  beats keyword (MRR 0.958 against 0.865) and, against the plan's
+  expectation, also beats hybrid on every metric but recall@5. Reciprocal
+  rank fusion blends ranks, so over 23 documents a mediocre BM25 hit
+  displaces a confident vector top-1. Re-run after any retrieval change.
+- No CI and no tracing: both are still Phase 3/4 and remain the largest
+  gaps in the project.
 - Four unmanaged Azure AI Foundry leftovers clutter `rg-aib2bsaas`:
   `rzhytkomlinov-3997-resource` and its `-logs`, `-appinsights` and Smart
   Detection rule. Created because browsing models in the portal demands a
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
-- `origin` points at the GitHub repo; nothing has been pushed yet.
+- `origin` is the GitHub repo and `main` is pushed. Two pull requests have
+  merged: #1 (settings injection, the `ExternalServices` composition root)
+  and #2 (both Terraform layers applied, the eval numbers, Azure OpenAI
+  auth). Branch from a freshly fetched `origin/main` - a local `main` left
+  over from before #1 is five commits of squashed history behind and
+  branching from it collides across ~77 files.
 - The MCP internal token is a shared secret, not a per-user credential, so the
   tool servers belong on the API's own network, never the open internet.
 - `api/api.zip` is a stale pre-repo snapshot sitting in the working tree. It is
