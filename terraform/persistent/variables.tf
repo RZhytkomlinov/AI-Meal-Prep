@@ -94,10 +94,15 @@ variable "chat_model" {
     version  = string
     capacity = number
   })
+  # NOT gpt-4o-mini: Azure stopped accepting new deployments of it on
+  # 2026-03-31, and the cheaper gpt-4.1-mini/-nano are unusable here (an
+  # abuse guardrail rejects the former, the latter has 0 quota). gpt-4o is
+  # the cheapest model that deploys AND still accepts a `temperature`
+  # argument, which every chat call in api/agent and api/rags passes.
   default = {
-    name     = "gpt-4o-mini"
-    version  = "2024-07-18"
-    capacity = 30
+    name     = "gpt-4o"
+    version  = "2024-11-20"
+    capacity = 50
   }
   description = <<-EOT
     Chat deployment. The deployment is named after the model, so
@@ -154,4 +159,119 @@ variable "tags" {
   type        = map(string)
   default     = {}
   description = "Extra tags, merged over the defaults."
+}
+
+
+# --- Adopting resources that already exist ---------------------------------
+#
+# These default to "", meaning "build the name from project/environment/
+# name_suffix as usual". Setting one lets Terraform adopt a resource that was
+# created by hand, via the matching import block in imports.tf. Three
+# resources here are adopted rather than rebuilt:
+#
+#   * the resource group, because its name is already in use everywhere;
+#   * the Azure OpenAI account, because Cognitive Services soft-deletes on
+#     destroy and because re-creating it re-rolls the abuse guardrail that
+#     already refused gpt-4.1-mini on this subscription;
+#   * the SQL server and database, because the Azure SQL free offer cannot be
+#     expressed in azurerm 4.x at all - there is no `use_free_limit`
+#     argument - so a rebuilt database would start billing.
+
+variable "resource_group_name" {
+  type        = string
+  default     = ""
+  description = "Existing resource group to adopt. Blank builds rg-<base>."
+}
+
+variable "openai_account_name" {
+  type        = string
+  default     = ""
+  description = "Existing Azure OpenAI account to adopt. Blank builds oai-<base>."
+}
+
+variable "sql_server_name" {
+  type        = string
+  default     = ""
+  description = "Existing SQL server to adopt. Blank builds sql-<base>."
+}
+
+variable "sql_database_name" {
+  type        = string
+  default     = "mealplanner"
+  description = "SQL database name. Must match the adopted database when importing."
+}
+
+variable "sql_azuread_only" {
+  type        = bool
+  default     = true
+  description = <<-EOT
+    Entra-only authentication on the SQL server. True is the right end state,
+    but set it false when first importing a server that still has a SQL
+    login, so the import plan is clean and the switch is a deliberate step.
+  EOT
+}
+
+variable "managed_identity_name" {
+  type        = string
+  default     = ""
+  description = <<-EOT
+    User-assigned managed identity for the API's SQL connection, surfaced as
+    AZURE_SQL_MI_ID. Blank creates none. It is useless until it is attached
+    to compute AND given a contained user in the database:
+      CREATE USER [<name>] FROM EXTERNAL PROVIDER;
+      ALTER ROLE db_datareader ADD MEMBER [<name>];
+  EOT
+}
+
+# --- Cosmos cost model -----------------------------------------------------
+
+variable "cosmos_free_tier" {
+  type        = bool
+  default     = true
+  description = <<-EOT
+    Cosmos free tier: the first 1000 RU/s and 25 GB are free, forever. One
+    account per subscription, and it can only be set at creation - an
+    existing account cannot be switched. Incompatible with serverless, which
+    is why cosmos_serverless must be false to use it.
+  EOT
+}
+
+variable "cosmos_serverless" {
+  type        = bool
+  default     = false
+  description = <<-EOT
+    Serverless billing (per request, nothing idle). Cheap, but it cannot be
+    combined with the free tier, and the free tier is cheaper still at this
+    volume: 1000 RU/s covers the whole project for nothing.
+  EOT
+}
+
+variable "cosmos_throughput" {
+  type        = number
+  default     = 1000
+  description = <<-EOT
+    Shared RU/s at the database level, used only when cosmos_serverless is
+    false. Keep at or below 1000 to stay inside the free-tier allowance.
+  EOT
+}
+
+variable "cosmos_database_name" {
+  type        = string
+  default     = "mealplanner"
+  description = "Cosmos SQL database name; becomes COSMOS_DATABASE."
+}
+
+variable "sql_backup_redundancy" {
+  type        = string
+  default     = "Local"
+  description = <<-EOT
+    Backup storage redundancy. "Local" is free-offer friendly; Terraform's
+    own default, "Geo", bills for geo-redundant backup storage. Valid:
+    Local, Zone, Geo, GeoZone.
+  EOT
+
+  validation {
+    condition     = contains(["Local", "Zone", "Geo", "GeoZone"], var.sql_backup_redundancy)
+    error_message = "Must be one of Local, Zone, Geo, GeoZone."
+  }
 }

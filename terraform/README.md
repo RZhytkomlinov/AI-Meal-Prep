@@ -12,15 +12,28 @@ and a module per resource would be indirection without reuse.
 
 ## Why the split
 
-Only one service in this project has a fixed hourly charge worth avoiding:
+Only one service here *can* carry a fixed hourly charge. As configured,
+nothing does - the whole stack sits on free allowances:
 
-| Service | Billing | Idle cost |
+| Service | Billing | Idle cost as configured |
 |---|---|---|
-| **Azure AI Search** | per replica-hour | **the only real one** |
+| **Azure AI Search** | per replica-hour above `free` | **none on `free`; real on `basic`+** |
 | Azure OpenAI | per token | none |
-| Cosmos DB (serverless) | per request unit | none |
-| Azure SQL (serverless) | per vCore-second, auto-pauses | none once paused |
-| Blob, Log Analytics, App Insights | per GB | pennies |
+| Cosmos DB | 1000 RU/s provisioned, `free_tier_enabled` | none - inside the free grant |
+| Azure SQL | serverless, auto-pauses, free offer | none |
+| Blob, Log Analytics, App Insights | per GB | pennies; free under 5 GB/month |
+
+Two of those are one-per-subscription benefits that can only be set when the
+resource is created: Cosmos `free_tier_enabled` and the Azure SQL free offer.
+The SQL one cannot be expressed in azurerm 4.x at all - there is no
+`use_free_limit` argument - which is why the SQL server and database are
+adopted through `imports.tf` rather than created here.
+
+So the split is not currently saving money. It exists so that turning the
+semantic ranker on - which needs `search_sku = "basic"`, and so an hourly
+charge - stays a one-line change plus a destroy, instead of targeted surgery
+on a state that also holds the database and the model deployments. On `free`,
+apply this layer once and leave it up.
 
 So the split is not persistent-versus-disposable in general - it is Search
 versus everything else. Tearing down Cosmos or the model deployments would

@@ -14,6 +14,14 @@ terraform {
 }
 
 provider "azurerm" {
+  # Terraform otherwise tries to register ~30 resource providers on every
+  # plan, almost none of which this project uses (Logic Apps, HDInsight,
+  # PowerBI, Kusto...). On a subscription where that is unnecessary it is
+  # slow, and on a flaky connection it fails the plan outright. Every
+  # provider this layer needs is already registered; check with
+  #   az provider show -n Microsoft.<name> --query registrationState
+  resource_provider_registrations = "none"
+
   subscription_id = var.subscription_id
   features {}
 }

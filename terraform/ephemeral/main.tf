@@ -1,12 +1,22 @@
 /**
  * Ephemeral layer: Azure AI Search, and nothing else.
  *
- * Search is the only resource in this project with a fixed hourly charge
- * above pennies, so it is the only one worth tearing down. Everything else
- * is consumption-billed and lives in ../persistent.
+ * Search is the only resource in this project that CAN carry a fixed hourly
+ * charge. On the free SKU it does not, so on `search_sku = "free"` this
+ * layer costs nothing and should simply be applied once and left up - the
+ * apply/destroy cycle below is noise at that tier.
+ *
+ * The split still earns its keep, because the free SKU is capped at three
+ * indexes and 50 MB and has no semantic ranker. Raising search_sku to
+ * "basic" to turn the reranker on starts an hourly charge, and at that point
+ * this is the cycle:
  *
  *   terraform -chdir=terraform/ephemeral apply     # before a test session
  *   terraform -chdir=terraform/ephemeral destroy   # after
+ *
+ * Keeping Search in its own layer and state is what makes that a one-line
+ * SKU change rather than targeted surgery on a state that also holds the
+ * SQL database and the Azure OpenAI account.
  *
  * Destroying this takes the index and its documents with it. That is fine:
  * rebuilding is two commands and a few minutes, and both are already
