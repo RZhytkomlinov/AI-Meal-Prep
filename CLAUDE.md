@@ -77,7 +77,10 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   imports and no `try: import / except ImportError` - every dependency is
   declared, so a missing one should fail at startup. An import cycle means the
   module needs splitting. The one exception is `if TYPE_CHECKING:` in
-  `models/`, where SQLAlchemy relationships refer to each other.
+  `models/`, where SQLAlchemy relationships refer to each other - ruff's
+  `PLC0415` does not flag those, so it is on and enforces the rest. It was
+  written here as a convention first and still got broken, which is the
+  argument for letting the linter hold it rather than the reader.
 - **Async SDKs only.** Use `azure.*.aio` clients. A synchronous Azure call in
   an `async def` blocks the whole event loop. Ruff's ASYNC rules are on.
 - **Keyless first.** Prefer `DefaultAzureCredential` over keys and connection
@@ -97,13 +100,34 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## Infrastructure
 
-- **Two Terraform layers, split by idle cost.** `terraform/persistent/` holds
-  everything that is consumption-billed or holds data: Blob, Cosmos
-  (serverless), Azure SQL (serverless, auto-pausing), the Azure OpenAI
-  account and its two deployments, Log Analytics, App Insights, and every
+- **Both layers are applied.** Everything lives in `rg-aib2bsaas`
+  (West Europe) and the whole stack costs **nothing**. Regenerate `api/.env`
+  with `terraform -chdir=terraform/<layer> output -raw env_file_fragment`;
+  never hand-edit the endpoints.
+- **Two Terraform layers, split by *potential* idle cost.**
+  `terraform/persistent/` holds Blob, Cosmos, Azure SQL, the Azure OpenAI
+  account and its deployments, Log Analytics, App Insights and every
   data-plane role assignment. `terraform/ephemeral/` holds Azure AI Search
-  and nothing else, because it is the only resource with a fixed hourly
-  charge worth avoiding. Apply it before a test session, destroy it after.
+  alone. On `search_sku = "free"` that layer costs nothing, so it is applied
+  once and left up - the apply-before/destroy-after cycle only earns its keep
+  on `basic`, which is what the semantic ranker requires.
+- **Everything sits on a free allowance, and two of them are fragile.**
+  Cosmos `free_tier_enabled` and the Azure SQL free offer are each one per
+  subscription and settable **only at creation**. The SQL one cannot be
+  expressed in azurerm 4.x at all - `azurerm_mssql_database` has no
+  `use_free_limit` argument - so the SQL server and database are **adopted
+  through `imports.tf`**, never recreated. Recreating them means paying.
+- **Three resources are imported, not created**: the resource group, the SQL
+  server + database, and the Azure OpenAI account + its deployments. The
+  account is adopted because Cognitive Services soft-deletes on destroy and
+  because re-creating it re-rolls an abuse guardrail (error `715-123420`)
+  that already refused `gpt-4.1-mini` on this subscription.
+- **`storage_account_type` on the SQL database must stay `Local`.**
+  Terraform defaults it to `Geo`, which bills for geo-redundant backup
+  storage. The first plan against the adopted database tried to flip it.
+- **`resource_provider_registrations = "none"`** in both providers.
+  Terraform otherwise tries to register ~30 unrelated resource providers on
+  every plan; all nine this project needs are registered already.
 - **`name_suffix` is a variable, never generated.** Globally-unique names need
   a suffix, but the ephemeral layer's state is discarded on every teardown, so
   a `random_string` would come back different and change `SEARCH_ENDPOINT`.
@@ -154,7 +178,7 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   test; keep it passing. The servers must stay `stateless_http=True`, or a
   tool call can observe the first request's context in a session and get the
   wrong user.
-- **Plans are typed.** `agent/models.py` is the contract. Ingredient
+- **Plans are typed.** `agent/graph_schemas.py` is the contract. Ingredient
   extraction, allergen checking and grocery aggregation are data operations
   on it, not string handling.
 - **The retriever travels in run config, not state.** State is checkpointed
@@ -202,9 +226,15 @@ highest-priority task. It found five things:
    `/partition_key`, unlike the other containers. Terraform does not create its `agent_memory`
    container (partition key `/prefix`), and nothing calls `remember()` yet.
    Check the `Graph persistence: ...` line at startup.
-2. `rags/index_schema.py` - written against azure-search-documents **12.x**
+2. ~~`rags/index_schema.py`~~ - **resolved 2026-12-16.** The 12.x spelling
    (upper-case `SearchFieldDataType` members, `retrievable` rather than
-   `hidden`). Most documentation online still shows the 11.x spelling.
+   `hidden`) is correct; most documentation online still shows the 11.x
+   spelling. `python -m rags.index_schema` was run against the live service
+   and Azure stored all 21 fields verbatim, key `id`, `content_vector` at
+   1536 dims and not retrievable, the `recipes-hnsw` algorithm, the
+   `recipes-semantic` configuration and the `recipes-boost` scoring profile
+   including its `FreshnessScoringFunction` - which mypy still flags as an
+   overload error locally, so trust the service over the stubs here.
 3. `agent/nodes/generate.py` - uses `create_agent(..., response_format=
    WeekPlan)` and reads a `structured_response` key. `extract_week_plan` is
    deliberately forgiving about the envelope for exactly this reason.
@@ -218,8 +248,43 @@ highest-priority task. It found five things:
 
 ### Beyond the phases
 
-- Nothing is deployed. No CI. No tracing. No eval numbers recorded anywhere -
-  `evals/` can produce them but has never been run.
+- **Azure is live and the corpus is indexed.** 23 documents / 107 chunks in
+  `recipes-index` on `srch-aib2b-dev-saas1`, with the blobs written to
+  `recipe-uploads` so `source_blob` resolves. Rebuild after a teardown with
+  `python -m rags.index_schema` then `evals.run_retrieval_eval --ingest`.
+- **The chat model is `gpt-4o`, not `gpt-4o-mini`.** Azure stopped accepting
+  **new** deployments of `gpt-4o-mini` on 2026-03-31, which the model
+  catalogue does not show - it still advertises an inference deprecation of
+  2027-04-14. The cheaper alternatives are both unavailable here:
+  `gpt-4.1-nano` has 0 quota in East US, and `gpt-4.1-mini` is refused on
+  every SKU by abuse guardrail `715-123420`. Everything in the GPT-5 and
+  o-series is cheaper still but **rejects a `temperature` argument**, which
+  `agent/nodes/{generate,router,clarify}.py` and `rags/extraction.py` all
+  pass. So `gpt-4o` is the cheapest model that both deploys and works.
+- **Data-plane roles are not implied by Owner.** A subscription Owner can
+  list and create search indexes but gets **403** on documents, and cannot
+  read or write blobs at all. Terraform assigns them; if you grant one by
+  hand, note that `az role assignment create` fails on this subscription with
+  `MissingSubscription` whatever the arguments - use `az rest` against
+  `Microsoft.Authorization/roleAssignments`.
+- **If Azure calls fail at random, suspect IPv6 before anything else.** This
+  network drops roughly half of all IPv6 TLS handshakes to
+  `management.azure.com` - the connection opens and then dies between Client
+  Hello and Server Hello, so Go's Happy Eyeballs never falls back and
+  `terraform apply` cannot survive a refresh. It presents as
+  `HTTP response was nil; connection may have been reset` on a different
+  resource every run, and `-parallelism=1` does not help. Diagnose with
+  `curl -4` versus `curl -6` against that host; a 6/6 against 3/6 split is
+  the tell. Fix for the session, as administrator:
+  `netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4` (restore with
+  `35 4`).
+- No CI. No tracing. No eval numbers recorded anywhere - `evals/` can now
+  produce them against live infrastructure but has not been run.
+- Four unmanaged Azure AI Foundry leftovers clutter `rg-aib2bsaas`:
+  `rzhytkomlinov-3997-resource` and its `-logs`, `-appinsights` and Smart
+  Detection rule. Created because browsing models in the portal demands a
+  project, which a classic `kind: OpenAI` account cannot host. Safe to
+  delete.
 - `origin` points at the GitHub repo; nothing has been pushed yet.
 - The MCP internal token is a shared secret, not a per-user credential, so the
   tool servers belong on the API's own network, never the open internet.

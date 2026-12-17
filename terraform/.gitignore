@@ -14,3 +14,8 @@ crash.*.log
 
 # The dependency lock file IS committed on purpose, so an apply six months
 # from now resolves the same provider versions.
+
+# Saved plan files. A plan embeds resource attributes, including values the
+# provider marks sensitive, so it must never be committed.
+tfplan
+*.tfplan

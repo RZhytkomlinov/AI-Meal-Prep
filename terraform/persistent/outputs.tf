@@ -52,6 +52,10 @@ output "env_file_fragment" {
     AZURE_SQL_SERVER=${azurerm_mssql_server.main.fully_qualified_domain_name}
     AZURE_SQL_DATABASE=${azurerm_mssql_database.main.name}
     USE_DB_AUTH_MI=true
+    # Blank on purpose: set this only where the API runs as the managed
+    # identity. Locally it must stay empty so DefaultAzureCredential uses
+    # your `az login` instead of hunting for an identity that is not there.
+    AZURE_SQL_MI_ID=
 
     COSMOS_ENDPOINT=${azurerm_cosmosdb_account.main.endpoint}
     COSMOS_KEY=
@@ -67,4 +71,9 @@ output "env_file_fragment" {
     AZURE_OPENAI_ENDPOINT=${azurerm_cognitive_account.openai.endpoint}
     AZURE_OPENAI_API_KEY=
   EOT
+}
+
+output "managed_identity_client_id" {
+  description = "Client id for AZURE_SQL_MI_ID, to be set only on deployed compute."
+  value       = one(azurerm_user_assigned_identity.sql[*].client_id)
 }

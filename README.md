@@ -121,8 +121,40 @@ uv run python -m evals.run_retrieval_eval --modes keyword,vector,hybrid
 ```
 
 It reports hit@1, recall@k, MRR and nDCG@k per mode, lists the worst queries,
-and exits non-zero if an allergen filter leaks — so it can gate CI. Results
-belong in this README once the numbers are real.
+and exits non-zero if an allergen filter leaks — so it can gate CI.
+
+### Results
+
+Run on 2026-12-17 against Azure AI Search (free tier, `text-embedding-3-small`,
+1536 dimensions), 40 questions over 23 recipes. Full output in
+[`api/evals/results.md`](api/evals/results.md).
+
+| mode | hit@1 | recall@5 | MRR | nDCG@5 |
+|---|---|---|---|---|
+| keyword | 0.825 | 0.892 | 0.865 | 0.854 |
+| **vector** | **0.925** | 0.971 | **0.958** | **0.939** |
+| hybrid | 0.900 | **0.975** | 0.932 | 0.930 |
+
+All 10 allergen-filter cases passed.
+
+**Vector wins, and hybrid does not.** Vector lifts MRR from 0.865 to 0.958
+over keyword and hit@1 from 0.825 to 0.925 — the vocabulary gaps the corpus
+was built around are exactly what embeddings bridge. Hybrid, which was
+expected to win, comes second on every metric except recall@5. Reciprocal
+rank fusion blends *ranks*, so on a corpus this small a confident vector
+top-1 gets displaced by a mediocre BM25 hit; there is little for keyword
+matching to add over 23 documents.
+
+Two honest caveats. The sample is small — one question is worth 2.5 points of
+hit@1, so the 0.025 gap between vector and hybrid is a single question and
+should not be read as a difference. The keyword-to-vector gap of 0.10 is four
+questions: suggestive, not conclusive. And the corpus is synthetic, so these
+numbers measure retrieval over text generated for this purpose, not over real
+user uploads.
+
+Semantic reranking is not included: it needs the Basic tier and the service
+runs on Free. The retriever requests it when `SEARCH_USE_SEMANTIC_RANKER=true`
+and falls back automatically when the service refuses.
 
 ## Tests
 

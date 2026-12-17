@@ -18,6 +18,12 @@ locals {
   base      = "${var.project}-${var.environment}-${var.name_suffix}"
   base_flat = "${var.project}${var.environment}${var.name_suffix}"
 
+  # A blank override means "generate the name"; a value means "adopt the
+  # resource that already carries this name" (see imports.tf).
+  rg_name         = var.resource_group_name != "" ? var.resource_group_name : "rg-${local.base}"
+  openai_name     = var.openai_account_name != "" ? var.openai_account_name : "oai-${local.base}"
+  sql_server_name = var.sql_server_name != "" ? var.sql_server_name : "sql-${local.base}"
+
   tags = merge({
     project     = var.project
     environment = var.environment
@@ -27,7 +33,7 @@ locals {
 }
 
 resource "azurerm_resource_group" "main" {
-  name     = "rg-${local.base}"
+  name     = local.rg_name
   location = var.location
   tags     = local.tags
 }
@@ -89,11 +95,25 @@ resource "azurerm_cosmosdb_account" "main" {
   offer_type          = "Standard"
   kind                = "GlobalDocumentDB"
 
-  # Serverless: billed per request unit, nothing while idle. The alternative,
-  # provisioned throughput, bills hourly per container and would make this
-  # layer expensive to leave up - which is the whole point of the split.
-  capabilities {
-    name = "EnableServerless"
+  # Free tier beats serverless here. Serverless bills per request unit and
+  # costs nothing idle, but the free tier covers the first 1000 RU/s and
+  # 25 GB outright - more than this project will ever use - and the two are
+  # mutually exclusive. Free tier can only be set when the account is
+  # created, and only one account per subscription may hold it.
+  free_tier_enabled = var.cosmos_free_tier
+
+  dynamic "capabilities" {
+    for_each = var.cosmos_serverless ? [1] : []
+    content {
+      name = "EnableServerless"
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = !(var.cosmos_free_tier && var.cosmos_serverless)
+      error_message = "cosmos_free_tier and cosmos_serverless are mutually exclusive; the free tier needs provisioned throughput."
+    }
   }
 
   # Keys off. The app reads COSMOS_ENDPOINT with DefaultAzureCredential and
@@ -115,9 +135,14 @@ resource "azurerm_cosmosdb_account" "main" {
 }
 
 resource "azurerm_cosmosdb_sql_database" "main" {
-  name                = "mealplanner"
+  name                = var.cosmos_database_name
   resource_group_name = azurerm_resource_group.main.name
   account_name        = azurerm_cosmosdb_account.main.name
+
+  # Shared across every container, so the five containers below cost one
+  # allocation rather than five. Null under serverless, where throughput is
+  # not provisioned at all.
+  throughput = var.cosmos_serverless ? null : var.cosmos_throughput
 }
 
 resource "azurerm_cosmosdb_sql_container" "containers" {
@@ -159,7 +184,7 @@ moved {
 # --- Azure SQL: users, allergies, preferences -------------------------------
 
 resource "azurerm_mssql_server" "main" {
-  name                = "sql-${local.base}"
+  name                = local.sql_server_name
   resource_group_name = azurerm_resource_group.main.name
   location            = azurerm_resource_group.main.location
   version             = "12.0"
@@ -169,21 +194,28 @@ resource "azurerm_mssql_server" "main" {
   azuread_administrator {
     login_username              = var.sql_admin_login
     object_id                   = var.sql_admin_object_id
-    azuread_authentication_only = true
+    azuread_authentication_only = var.sql_azuread_only
   }
 
   tags = local.tags
 }
 
 resource "azurerm_mssql_database" "main" {
-  name      = "mealplanner"
+  name      = var.sql_database_name
   server_id = azurerm_mssql_server.main.id
 
   # Serverless General Purpose: compute pauses after an idle period and stops
   # billing. The trade is a cold start of roughly a minute on the first query
   # after a pause, which is fine for a dev environment and is the reason this
   # database can sit in the persistent layer at all.
-  sku_name                    = "GP_S_Gen5_2"
+  sku_name = "GP_S_Gen5_2"
+
+  # Terraform defaults this to "Geo", which bills for geo-redundant backup
+  # storage. "Local" is what the free offer provisions and is the only value
+  # that keeps the database at zero cost. Changing it is a real, billable
+  # difference, not cosmetic - the first plan against the adopted database
+  # tried to flip it.
+  storage_account_type        = var.sql_backup_redundancy
   min_capacity                = var.sql_min_capacity
   auto_pause_delay_in_minutes = var.sql_auto_pause_minutes
   max_size_gb                 = 32
@@ -211,7 +243,7 @@ resource "azurerm_mssql_firewall_rule" "developer" {
 # --- Models -----------------------------------------------------------------
 
 resource "azurerm_cognitive_account" "openai" {
-  name                = "oai-${local.base}"
+  name                = local.openai_name
   resource_group_name = azurerm_resource_group.main.name
   location            = var.openai_location
   kind                = "OpenAI"
@@ -219,7 +251,7 @@ resource "azurerm_cognitive_account" "openai" {
 
   # langchain-openai builds its URLs against https://<name>.openai.azure.com,
   # which only exists when the account has a custom subdomain.
-  custom_subdomain_name = "oai-${local.base}"
+  custom_subdomain_name = local.openai_name
 
   # Keyless: the app holds a token from DefaultAzureCredential and the
   # Cognitive Services OpenAI User role below. AZURE_OPENAI_API_KEY stays
@@ -284,6 +316,30 @@ resource "azurerm_application_insights" "main" {
   location            = azurerm_resource_group.main.location
   workspace_id        = azurerm_log_analytics_workspace.main.id
   application_type    = "web"
+  tags                = local.tags
+}
+
+# --- Managed identity for the API's SQL connection --------------------------
+#
+# Created here but not attached to anything: there is no compute yet. At
+# deploy time it goes on the Container App, and a contained user must be made
+# for it inside the database - an Azure role assignment is not enough:
+#
+#   CREATE USER [<name>] FROM EXTERNAL PROVIDER;
+#   ALTER ROLE db_datareader ADD MEMBER [<name>];
+#   ALTER ROLE db_datawriter ADD MEMBER [<name>];
+#
+# Leave AZURE_SQL_MI_ID blank for local work. The code passes it to
+# DefaultAzureCredential as managed_identity_client_id, and a value there
+# makes the credential look for a user-assigned identity that does not exist
+# on a laptop, instead of falling through to your `az login`.
+
+resource "azurerm_user_assigned_identity" "sql" {
+  count = var.managed_identity_name != "" ? 1 : 0
+
+  name                = var.managed_identity_name
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
   tags                = local.tags
 }
 
