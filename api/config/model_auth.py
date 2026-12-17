@@ -26,6 +26,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from azure.identity import DefaultAzureCredential, get_bearer_token_provider
+from azure.identity.aio import DefaultAzureCredential as AsyncDefaultAzureCredential
+from azure.identity.aio import get_bearer_token_provider as get_async_bearer_token_provider
+
 from config.logger import logger
 from config.settings import Settings
 
@@ -86,10 +90,6 @@ def azure_openai_auth(settings: Settings, model: str) -> AzureOpenAIAuth:
         logger.warning("Azure OpenAI: key auth (prefer RBAC with Managed Identity)")
         kwargs["api_key"] = azure.api_key
         return AzureOpenAIAuth(kwargs=kwargs)
-
-    from azure.identity import DefaultAzureCredential, get_bearer_token_provider
-    from azure.identity.aio import DefaultAzureCredential as AsyncDefaultAzureCredential
-    from azure.identity.aio import get_bearer_token_provider as get_async_bearer_token_provider
 
     # Both providers, because langchain-openai builds a sync client and an
     # async client up front and the underlying SDK refuses to construct either

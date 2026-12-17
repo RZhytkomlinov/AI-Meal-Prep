@@ -15,6 +15,7 @@ from __future__ import annotations
 import pytest
 
 from config.model_auth import COGNITIVE_SERVICES_SCOPE, azure_openai_auth
+from rags.embeddings import Embedder
 
 
 @pytest.fixture
@@ -95,8 +96,6 @@ async def test_build_embedder_needs_nothing_from_the_environment(monkeypatch, az
     """
     for name in ("AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_AD_TOKEN"):
         monkeypatch.delenv(name, raising=False)
-
-    from rags.embeddings import Embedder
 
     embedder = Embedder(azure_settings)
     try:

@@ -77,7 +77,10 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   imports and no `try: import / except ImportError` - every dependency is
   declared, so a missing one should fail at startup. An import cycle means the
   module needs splitting. The one exception is `if TYPE_CHECKING:` in
-  `models/`, where SQLAlchemy relationships refer to each other.
+  `models/`, where SQLAlchemy relationships refer to each other - ruff's
+  `PLC0415` does not flag those, so it is on and enforces the rest. It was
+  written here as a convention first and still got broken, which is the
+  argument for letting the linter hold it rather than the reader.
 - **Async SDKs only.** Use `azure.*.aio` clients. A synchronous Azure call in
   an `async def` blocks the whole event loop. Ruff's ASYNC rules are on.
 - **Keyless first.** Prefer `DefaultAzureCredential` over keys and connection

@@ -75,6 +75,7 @@ select = [
     "B",         # bugbear
     "UP",        # pyupgrade
     "ASYNC",     # async correctness (blocking calls in async def)
+    "PLC0415",   # import not at top of file - a convention ruff can keep
     "S",         # bandit security checks
     "RUF",
 ]
