@@ -22,8 +22,8 @@ from tenacity import (
     wait_exponential_jitter,
 )
 
+from config.llm import AzureOpenAIAuth, azure_openai_auth
 from config.logger import logger
-from config.model_auth import AzureOpenAIAuth, azure_openai_auth
 from config.settings import Settings
 
 T = TypeVar("T")

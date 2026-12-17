@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import pytest
 
-from config.model_auth import COGNITIVE_SERVICES_SCOPE, azure_openai_auth
+from config.llm import COGNITIVE_SERVICES_SCOPE, azure_openai_auth
 from rags.embeddings import Embedder
 
 
