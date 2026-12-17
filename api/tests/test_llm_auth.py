@@ -12,6 +12,8 @@ rather than discovered.
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import pytest
 
 from config.llm import COGNITIVE_SERVICES_SCOPE, azure_openai_auth
@@ -99,8 +101,12 @@ async def test_build_embedder_needs_nothing_from_the_environment(monkeypatch, az
 
     embedder = Embedder(azure_settings)
     try:
-        assert embedder.client.azure_endpoint == azure_settings.azure_openai.endpoint
-        assert embedder.client.azure_ad_async_token_provider is not None
+        # Past the EmbeddingModel protocol on purpose: the point of the test is
+        # what reached the concrete AzureOpenAIEmbeddings object, and the
+        # protocol only declares the two calls Embedder makes.
+        client = cast(Any, embedder.client)
+        assert client.azure_endpoint == azure_settings.azure_openai.endpoint
+        assert client.azure_ad_async_token_provider is not None
     finally:
         await embedder.aclose()
 
