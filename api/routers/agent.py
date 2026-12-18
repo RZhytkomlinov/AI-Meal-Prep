@@ -6,7 +6,7 @@ Meal-planning agent endpoints.
 show which node is working and stream tokens instead of waiting out a
 multi-step run behind a spinner.
 
-Two invariants this layer enforces, neither of which it can delegate to the
+Three invariants this layer enforces, none of which it can delegate to the
 graph:
 
 * **Hard constraints come from the database.** Allergies are read from SQL
@@ -15,6 +15,11 @@ graph:
 * **A blocked run returns no plan.** When the guard fails closed the response
   carries a reason and no ``week_plan``, so a client that ignores the status
   field still cannot render an unsafe plan.
+* **The retrieval scope is set here, once.** ``include_public_recipes`` decides
+  whether the planner may read other users' public uploads, and it is written
+  into the initial state rather than exposed as a tool argument. Public recipes
+  are untrusted text that reaches the model as retrieved context, so widening
+  the scope is the user's decision and the model cannot revisit it mid-run.
 """
 
 from __future__ import annotations
@@ -95,6 +100,8 @@ async def _initial_state(
         "request_text": payload.request_text,
         # From the database, never the request body.
         "allergies": user.allergy_labels,
+        # From the request body, never the model. Fixed for the whole run.
+        "include_public_recipes": payload.include_public_recipes,
         "preferences": [
             {"key": p.key, "value": p.value, "weight": p.weight} for p in user.preferences
         ],

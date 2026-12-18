@@ -1,11 +1,17 @@
 """
 Recipe search as a tool the planning agent can call.
 
-Built by a factory that closes over the retriever, the user id and the user's
-allergies. The alternative - a module-level tool taking ``user_id`` as an
-argument - would let the model choose whose recipes to read, which is the same
-mistake the pantry MCP server still makes. The model gets to choose the
-*query*; it never gets to choose the identity or relax the allergen filter.
+Built by a factory that closes over the retriever, the user id, the user's
+allergies and the search scope. The alternative - a module-level tool taking
+``user_id`` as an argument - would let the model choose whose recipes to read.
+The model gets to choose the *query*; it never gets to choose the identity,
+relax the allergen filter, or widen the scope past the user's own uploads.
+
+``include_public`` is fixed at construction for the same reason identity is.
+A public recipe is another user's uploaded text, and uploaded text reaches the
+model as retrieved context - indirect prompt injection. A model that can set
+the flag itself can be talked into opening that channel by the very text the
+flag lets in, so the decision belongs to the request.
 
 The tool returns formatted text rather than raw documents because that is what
 goes into the model's context, and it carries citations so a generated plan can
@@ -32,13 +38,6 @@ class RecipeSearchInput(BaseModel):
         )
     )
     top_k: int = Field(default=4, ge=1, le=10, description="How many recipes to return.")
-    include_public: bool = Field(
-        default=False,
-        description=(
-            "Also search recipes other users shared publicly. Leave false to "
-            "search only this user's own uploads."
-        ),
-    )
     max_prep_minutes: int | None = Field(
         default=None, description="Only recipes that take at most this long, if stated."
     )
@@ -91,14 +90,15 @@ def build_recipe_search_tool(
     *,
     user_id: str,
     exclude_allergens: list[str] | None = None,
+    include_public: bool = False,
 ) -> StructuredTool:
-    """Create a per-request recipe search tool bound to one user."""
+    """Create a per-request recipe search tool bound to one user and one scope."""
     excluded = list(exclude_allergens or [])
+    public = bool(include_public)
 
     async def _search(
         query: str,
         top_k: int = 4,
-        include_public: bool = False,
         max_prep_minutes: int | None = None,
         cuisine: str | None = None,
     ) -> str:
@@ -107,9 +107,10 @@ def build_recipe_search_tool(
                 user_id,
                 query,
                 top_k=top_k,
-                include_public=include_public,
-                # Fixed at construction. The model cannot widen this, so it
-                # cannot retrieve a recipe the user must not eat.
+                # Both fixed at construction. The model cannot widen either, so
+                # it can neither retrieve a recipe the user must not eat nor
+                # pull another user's uploaded text into its own context.
+                include_public=public,
                 exclude_allergens=excluded,
                 max_prep_minutes=max_prep_minutes,
                 cuisines=[cuisine] if cuisine else [],
@@ -122,10 +123,15 @@ def build_recipe_search_tool(
 
         return format_outcome(outcome)
 
+    scope = (
+        "this user's own recipes, plus recipes other users have shared publicly"
+        if public
+        else "this user's own recipe collection"
+    )
     description = (
-        "Search this user's own recipe collection (and optionally public "
-        "recipes) for dishes matching a description. Use it before suggesting "
-        "meals, so the plan is built from recipes the user actually has."
+        f"Search {scope} for dishes matching a description. Use it before "
+        "suggesting meals, so the plan is built from recipes the user actually "
+        "has."
     )
     if excluded:
         description += f" Recipes containing {', '.join(excluded)} are excluded automatically."

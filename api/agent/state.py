@@ -42,6 +42,11 @@ class MealPlanState(TypedDict, total=False):
     user_id: str
     request_text: str
     intent: Intent
+    # Whether recipe search may also read other users' public uploads. Set by
+    # the router from the request body, never by the model - see
+    # agent/tools/recipe_search.py. In state rather than the run config so it
+    # survives the checkpoint and a resumed run keeps the same scope.
+    include_public_recipes: bool
 
     # --- loaded once at run start: SQL (identity, constraints) + Cosmos (state) ---
     allergies: list[str]  # hard constraints, from the database

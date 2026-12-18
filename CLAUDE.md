@@ -172,6 +172,12 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   and no `week_plan`.
 - **Hard constraints are read in the router, from SQL.** Never take allergies
   from a request body; a client must not be able to omit one.
+- **The model never supplies the retrieval scope either.** `search_recipes`
+  has no `include_public` argument: the flag is fixed when the tool is built,
+  from `include_public_recipes` on the request. A public recipe is another
+  user's uploaded text arriving as retrieved context, so a model that could
+  set the flag could be argued into setting it by the text the flag admits.
+  `test_recipe_search_tool.py` is the regression test.
 - **The model never supplies identity.** MCP tools take no `user_id`
   argument - it arrives as the `X-User-Id` header, set when the API builds its
   client. `test_no_pantry_tool_accepts_a_user_id_argument` is the regression

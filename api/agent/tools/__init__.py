@@ -51,12 +51,13 @@ async def build_tools(
     user_id: str,
     allergies: list[str],
     retriever: RecipeRetriever | None,
+    include_public: bool = False,
 ) -> list[BaseTool]:
     """The generator's toolset: recipe search plus the MCP tool servers.
 
     Recipe search is constructed here rather than imported as a module-level
-    tool, because it has to be bound to this user and this user's allergies -
-    the model must not be able to choose either.
+    tool, because it has to be bound to this user, this user's allergies and
+    this run's search scope - the model must not be able to choose any of them.
     """
     tools: list[BaseTool] = []
     tools.extend(await get_mcp_tools_for_user(settings, ["nutrition", "pantry"], user_id=user_id))
@@ -66,9 +67,11 @@ async def build_tools(
             build_recipe_search_tool(
                 retriever,
                 user_id=user_id,
-                # Fixed at construction: the model cannot widen this, so it
-                # cannot retrieve a recipe the user must not eat.
+                # Both fixed at construction: the model cannot widen either, so
+                # it can neither retrieve a recipe the user must not eat nor
+                # reach another user's uploaded text.
                 exclude_allergens=list(allergies),
+                include_public=include_public,
             )
         )
     else:

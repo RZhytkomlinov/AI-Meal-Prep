@@ -179,6 +179,9 @@ async def _tools_for(
         user_id=user_id_from(state, config),
         allergies=list(state.get("allergies") or []),
         retriever=retriever_from_config(config),
+        # Set once by the router from the request body. Read here rather than
+        # taken as a tool argument, so the model cannot widen the scope.
+        include_public=bool(state.get("include_public_recipes")),
     )
 
 
