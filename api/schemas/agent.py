@@ -12,6 +12,10 @@ class RunRequest(BaseModel):
     request_text: str = Field(min_length=1, max_length=2000)
     # Opt out of streaming for a simple client that wants one JSON response.
     stream: bool = False
+    # Widen recipe search to other users' public uploads. The user's call, not
+    # the model's: public recipes are untrusted text that reaches the model as
+    # retrieved context, so the scope is set here and fixed for the run.
+    include_public_recipes: bool = False
 
 
 class GroceryDecision(BaseModel):
