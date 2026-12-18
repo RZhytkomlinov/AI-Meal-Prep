@@ -1,0 +1,76 @@
+# Lint, types and tests on every push to main and every pull request.
+#
+# The whole suite runs with no Azure resources, no credentials and no secrets:
+# tests use in-memory SQLite and fake every network call, and conftest.py points
+# API_ENV_FILE at a path that does not exist so no .env can leak into a run.
+# That is what makes this workflow safe to run on a pull request.
+#
+# Build, deploy and the retrieval eval gate are deliberately not here yet. The
+# eval gate needs the ephemeral Azure AI Search layer running, which bills by the
+# hour, so it cannot hang off every push - it belongs on a schedule or a manual
+# dispatch, with an OIDC federated credential, once Phase 4 deploys something.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer commit on the same branch makes an in-flight run's answer worthless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Read-only. This workflow publishes nothing and needs no token scope beyond
+# checking the code out.
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # api/ is the import root; every command in CLAUDE.md is run from here.
+    working-directory: api
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+      # --frozen: fail if uv.lock disagrees with pyproject.toml rather than
+      # silently resolving something else, so CI tests the pinned set.
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+
+  types:
+    name: Types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+      - run: uv sync --frozen
+      # A stale virtualenv can fake type errors here: a stub package overrides a
+      # library's own py.typed. --frozen above is what keeps that from happening.
+      - run: uv run mypy .
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+      - run: uv sync --frozen
+      # Nothing carries the integration marker today. Deselected anyway, so the
+      # first test that needs live Azure cannot turn this job red by existing.
+      - run: uv run pytest -m "not integration"

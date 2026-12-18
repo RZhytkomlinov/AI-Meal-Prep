@@ -299,8 +299,15 @@ has not changed.
   expectation, also beats hybrid on every metric but recall@5. Reciprocal
   rank fusion blends ranks, so over 23 documents a mediocre BM25 hit
   displaces a confident vector top-1. Re-run after any retrieval change.
-- No CI and no tracing: both are still Phase 3/4 and remain the largest
-  gaps in the project.
+- CI runs lint, types and tests on every push to `main` and every pull
+  request (`.github/workflows/ci.yml`), in three parallel jobs. It needs no
+  Azure and no secrets, because the suite fakes every network call. Build,
+  deploy and the retrieval eval gate are not wired up: the gate needs the
+  ephemeral Search layer, which bills by the hour, so it belongs on a schedule
+  rather than on every push.
+- No tracing. With CI in place it is the largest remaining gap, and the
+  Foundry-versus-LangFuse question is still open - `docs/implementation-plan.md`
+  says Foundry into App Insights, which a later decision reversed.
 - Four unmanaged Azure AI Foundry leftovers clutter `rg-aib2bsaas`:
   `rzhytkomlinov-3997-resource` and its `-logs`, `-appinsights` and Smart
   Detection rule. Created because browsing models in the portal demands a
