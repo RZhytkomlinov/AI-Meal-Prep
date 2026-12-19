@@ -40,6 +40,7 @@ from mcp.server.fastmcp import Context, FastMCP
 
 from config.logger import configure_logging, get_logger
 from config.settings import Settings, get_settings
+from config.telemetry import configure_telemetry
 from external_services import ExternalServices
 from mcp_servers.runtime import serve
 
@@ -213,6 +214,7 @@ def create_server(settings: Settings, store: PantryStore) -> FastMCP:
 
 async def main(settings: Settings) -> None:
     configure_logging(settings)
+    configure_telemetry(settings)
     # Cosmos only: no Search, Blob, database, queue or graph in this process.
     external = await ExternalServices.create(settings, only={"cosmos"})
     try:

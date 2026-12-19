@@ -102,6 +102,15 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - **Hard constraints come from the database.** Allergies are loaded from SQL,
   never from a request body, and are enforced by deterministic code rather
   than by a prompt.
+- **Logs are JSON everywhere but a laptop, and every line carries a request
+  id.** `config/logger.py` picks the formatter from `log_format` ("auto" means
+  text on `APP_ENV=local`); the id comes from a `ContextVar` set by
+  `RequestContextMiddleware`, injected by a `logging.Filter` rather than
+  passed by callers, so library and uvicorn lines carry it too. Add a field
+  with `extra={...}` - never by formatting it into the message, which puts it
+  back out of reach of a query. The middleware is raw ASGI on purpose:
+  `BaseHTTPMiddleware` runs the handler in its own task, where a `ContextVar`
+  set outside is invisible, and it breaks `/agent/stream`.
 - Timestamps use `models.base.utcnow()`, which compiles per dialect, so the
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
@@ -208,17 +217,18 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 ## State of play
 
 Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
-Phase 4 is about half done: both Terraform layers are written and applied, and
-CI runs lint, types and tests on every push and pull request. What is left of
-it is the deployment itself - Container Apps, Static Web Apps, the deploy job -
-plus per-user rate limiting and structured JSON logs. Phase 3 has barely
+Phase 4 is about two thirds done: both Terraform layers are written and
+applied, CI runs lint, types and tests on every push and pull request, and
+logs are structured JSON correlated by request id and exported to Application
+Insights. What is left of it is the deployment itself - Container Apps,
+Static Web Apps, the deploy job - plus per-user rate limiting. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
 prompts. `docs/implementation-plan.md` has the per-phase detail.
 
 ### The one thing to know first
 
-**The suite now runs: 355 passed, `ruff check` and `ruff format` clean.** Up
+**The suite now runs: 370 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
@@ -355,7 +365,16 @@ has not changed.
   $0.0108 per GiB-hour while a replica is awake. Consumption caps at 4 vCPU /
   8 GiB per replica, far above anything the five services need, so there is no
   reason to declare a `workload_profile` block at all.
-- No tracing. With CI in place it is the largest remaining gap, and the
+- **App Insights now receives logs, traces and metrics**, through
+  `azure-monitor-opentelemetry` in `config/telemetry.py`, from the API, the
+  worker and the two MCP servers that take settings. It is a no-op without
+  `APPLICATIONINSIGHTS_CONNECTION_STRING`, so tests, `docker compose` and
+  `uvicorn --reload` need no Azure resource, and a failed setup logs and
+  carries on rather than taking the process down. The distro also
+  auto-instruments FastAPI and httpx, which is the OpenTelemetry groundwork
+  the tracing decision below will build on whichever way it goes.
+- No *LLM* tracing - no spans per graph node, no tokens or cost per run. With
+  CI and logs in place it is the largest remaining gap, and the
   Foundry-versus-Langfuse question is still open - `docs/implementation-plan.md`
   says Foundry into App Insights, which a later decision reversed. The costs
   are lopsided, so this is a preference rather than a budget question:
@@ -383,5 +402,8 @@ has not changed.
   `origin/main`, so a pull is now an ordinary fast-forward.)
 - The MCP internal token is a shared secret, not a per-user credential, so the
   tool servers belong on the API's own network, never the open internet.
-- `api/api.zip` is a stale pre-repo snapshot sitting in the working tree. It is
-  gitignored; delete it when convenient.
+- ~~`api/api.zip`~~ deleted 2026-12-19. Worth knowing why it mattered: it
+  held a complete `.env`, with a Cosmos key and a storage connection string.
+  Neither account is one Terraform manages now, and `*.zip` is gitignored so
+  nothing ever reached the remote - but a snapshot of a pre-repo tree is not
+  the inert thing it looks like.

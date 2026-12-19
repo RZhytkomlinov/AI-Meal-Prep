@@ -257,6 +257,10 @@ class Settings(BaseSettings):
 
     app_env: Literal["local", "dev", "prod"] = "local"
     log_level: str = "INFO"
+    # "auto" means text on a developer's machine and JSON everywhere else. A
+    # container platform ships stdout to a log store, where a formatted
+    # sentence is one opaque string and structured fields are queryable.
+    log_format: Literal["auto", "text", "json"] = "auto"
     # Also write rotating files under api/logs/. Off by default so tests, the
     # eval CLI and containers log to stdout only; set LOG_TO_FILE=true locally.
     log_to_file: bool = False

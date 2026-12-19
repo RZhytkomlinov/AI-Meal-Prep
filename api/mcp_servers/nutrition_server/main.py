@@ -18,6 +18,7 @@ from mcp.server.fastmcp import FastMCP
 
 from config.logger import configure_logging, get_logger
 from config.settings import Settings, get_settings
+from config.telemetry import configure_telemetry
 from mcp_servers.runtime import serve
 
 logger = get_logger("mcp.nutrition")
@@ -84,6 +85,7 @@ def create_server(settings: Settings, http_client: httpx.AsyncClient) -> FastMCP
 
 async def main(settings: Settings) -> None:
     configure_logging(settings)
+    configure_telemetry(settings)
     async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as http_client:
         await serve(create_server(settings, http_client))
 

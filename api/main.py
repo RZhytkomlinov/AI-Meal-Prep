@@ -14,6 +14,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from app_lifespan import lifespan
 from config.logger import configure_logging
 from config.settings import Settings, get_settings
+from config.telemetry import configure_telemetry
+from middleware import RequestContextMiddleware
 from routers import agent, auth, health, rag, user
 
 DESCRIPTION = """
@@ -31,6 +33,9 @@ Meal-planning API.
 def create_app(settings: Settings) -> FastAPI:
     """Build the app from explicit settings; nothing here reads the environment."""
     configure_logging(settings)
+    # After configure_logging: it creates the namespaces this attaches to. A
+    # no-op without a connection string, so tests and local runs are unaffected.
+    configure_telemetry(settings)
     app = FastAPI(
         title="AI Meal Planner API",
         description=DESCRIPTION,
@@ -44,6 +49,10 @@ def create_app(settings: Settings) -> FastAPI:
 
     # Reached by every dependency through ``get_app_settings``.
     app.state.settings = settings
+
+    # Outermost, so a request rejected by CORS or by auth still gets an id and
+    # still appears in the logs with one.
+    app.add_middleware(RequestContextMiddleware)
 
     app.add_middleware(
         CORSMiddleware,

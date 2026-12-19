@@ -25,6 +25,7 @@ import signal
 
 from config.logger import configure_logging
 from config.settings import Settings, get_settings
+from config.telemetry import configure_telemetry
 from external_services import ExternalServices
 from rags.ingestion_worker import IngestionWorker
 
@@ -32,6 +33,7 @@ from rags.ingestion_worker import IngestionWorker
 async def main(settings: Settings) -> None:
     """Standalone entry point: ``python -m rags.worker``."""
     configure_logging(settings)
+    configure_telemetry(settings)
     if not settings.sql.configured:
         raise SystemExit("Azure SQL is not configured; the worker needs it for status rows")
 
