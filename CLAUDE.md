@@ -56,6 +56,15 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## Conventions
 
+- **The notes are part of the change.** Every pull request updates `CLAUDE.md`
+  and `docs/implementation-plan.md` in the same commits as the code, not
+  afterwards: a phase that moved, a count that changed, a decision that was
+  taken, an item that turns out to have shipped already. Both files have gone
+  stale once - they still said Phases 3 and 4 were untouched four merged pull
+  requests later - and a stale note is worse than none, because the next
+  session trusts it and acts on it. If a change genuinely leaves both files
+  unaltered, say so in the pull request rather than leaving a reader to
+  wonder whether it was forgotten.
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
 - **One settings object.** `config/settings.py` composes per-service groups.
