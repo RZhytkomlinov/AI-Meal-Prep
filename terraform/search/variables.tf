@@ -1,12 +1,12 @@
 variable "subscription_id" {
   type        = string
-  description = "Same subscription as the persistent layer."
+  description = "Same subscription as the platform layer."
 }
 
 variable "name_suffix" {
   type        = string
   description = <<-EOT
-    Must match the persistent layer's name_suffix exactly. The search service
+    Must match the platform layer's name_suffix exactly. The search service
     name is derived from it, and a stable name means a stable
     https://<name>.search.windows.net - so SEARCH_ENDPOINT in api/.env
     survives a destroy and re-apply untouched.

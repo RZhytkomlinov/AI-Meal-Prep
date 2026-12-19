@@ -1,5 +1,5 @@
 /**
- * Ephemeral layer: Azure AI Search, and nothing else.
+ * Search layer: Azure AI Search, and nothing else.
  *
  * Search is the only resource in this project that CAN carry a fixed hourly
  * charge. On the free SKU it does not, so on `search_sku = "free"` this
@@ -11,8 +11,8 @@
  * "basic" to turn the reranker on starts an hourly charge, and at that point
  * this is the cycle:
  *
- *   terraform -chdir=terraform/ephemeral apply     # before a test session
- *   terraform -chdir=terraform/ephemeral destroy   # after
+ *   terraform -chdir=terraform/search apply     # before a test session
+ *   terraform -chdir=terraform/search destroy   # after
  *
  * Keeping Search in its own layer and state is what makes that a one-line
  * SKU change rather than targeted surgery on a state that also holds the
@@ -29,36 +29,36 @@
  * are unrelated resource types - so the model deployments are untouched by a
  * destroy here. The app reaches Search directly through the SDK in
  * rags/retriever.py, not through a Foundry connection, so nothing in the
- * persistent layer is left pointing at a service that no longer exists.
+ * platform layer is left pointing at a service that no longer exists.
  */
 
-data "terraform_remote_state" "persistent" {
+data "terraform_remote_state" "platform" {
   backend = "local"
 
   config = {
-    path = "${path.module}/../persistent/terraform.tfstate"
+    path = "${path.module}/../platform/terraform.tfstate"
   }
 }
 
 locals {
-  persistent = data.terraform_remote_state.persistent.outputs
+  platform = data.terraform_remote_state.platform.outputs
 
-  # Built the same way as the persistent layer's names, from the same
+  # Built the same way as the platform layer's names, from the same
   # name_suffix, so the endpoint is reproducible across teardowns.
-  name = "srch-${local.persistent.naming.project}-${local.persistent.naming.environment}-${var.name_suffix}"
+  name = "srch-${local.platform.naming.project}-${local.platform.naming.environment}-${var.name_suffix}"
 
   tags = merge({
-    project     = local.persistent.naming.project
-    environment = local.persistent.naming.environment
+    project     = local.platform.naming.project
+    environment = local.platform.naming.environment
     managed_by  = "terraform"
-    layer       = "ephemeral"
+    layer       = "search"
   }, var.tags)
 }
 
 resource "azurerm_search_service" "main" {
   name                = local.name
-  resource_group_name = local.persistent.resource_group_name
-  location            = local.persistent.location
+  resource_group_name = local.platform.resource_group_name
+  location            = local.platform.location
   sku                 = var.search_sku
 
   # The free tier rejects both counts, so they are only set on a paid tier.
@@ -81,16 +81,16 @@ resource "azurerm_search_service" "main" {
 # looks like it should work. Service Contributor covers index management.
 #
 # Both are scoped to the search service, so they are deleted along with it and
-# recreated by the next apply. The principal comes from the persistent layer.
+# recreated by the next apply. The principal comes from the platform layer.
 
 resource "azurerm_role_assignment" "index_data_contributor" {
   scope                = azurerm_search_service.main.id
   role_definition_name = "Search Index Data Contributor"
-  principal_id         = local.persistent.developer_principal_id
+  principal_id         = local.platform.developer_principal_id
 }
 
 resource "azurerm_role_assignment" "service_contributor" {
   scope                = azurerm_search_service.main.id
   role_definition_name = "Search Service Contributor"
-  principal_id         = local.persistent.developer_principal_id
+  principal_id         = local.platform.developer_principal_id
 }

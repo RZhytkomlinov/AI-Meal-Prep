@@ -8,7 +8,7 @@
 subscription_id = "00000000-0000-0000-0000-000000000000"
 
 # Pick these two ONCE. The same name_suffix must go in
-# ../ephemeral/terraform.tfvars, or the ephemeral layer will build a search
+# ../search/terraform.tfvars, or the search layer will build a search
 # service under a different name and SEARCH_ENDPOINT will not match.
 project     = "mealplan"
 environment = "dev"

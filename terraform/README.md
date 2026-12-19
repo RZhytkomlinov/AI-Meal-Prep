@@ -1,16 +1,28 @@
 # Infrastructure
 
-Two root configurations, split by what it costs to leave something running.
+Two root configurations, each named for what is in it.
 
 ```
-persistent/   applied once and left alone
-ephemeral/    applied and destroyed around a test session
+platform/   the stores, the model, observability, identity - applied once, left alone
+search/     Azure AI Search, and nothing else
 ```
+
+A layer here is one Terraform state file, and a state file is the unit you can
+apply and destroy on its own. That is the whole reason to have more than one:
+destroying part of a shared state means `terraform destroy -target`, which
+HashiCorp's own documentation treats as an escape hatch for exceptional
+circumstances - and in this project one wrong `-target` takes out a SQL
+database that cannot be recreated on the free offer (see below).
+
+The folders used to be called `persistent/` and `ephemeral/`. Those names
+described how often each was applied rather than what it held, so neither one
+told you where to find the Cosmos account. Both names are now the contents,
+and the lifecycle each one has is explained here instead.
 
 Nothing is shared through modules. Every resource here appears exactly once,
 and a module per resource would be indirection without reuse.
 
-## Why the split
+## Why `search/` is its own layer
 
 Only one service here *can* carry a fixed hourly charge. As configured,
 nothing does - the whole stack sits on free allowances:
@@ -35,7 +47,7 @@ charge - stays a one-line change plus a destroy, instead of targeted surgery
 on a state that also holds the database and the model deployments. On `free`,
 apply this layer once and leave it up.
 
-So the split is not persistent-versus-disposable in general - it is Search
+So the split is not durable-versus-disposable in general - it is Search
 versus everything else. Tearing down Cosmos or the model deployments would
 save nothing and cost you the data.
 
@@ -50,28 +62,28 @@ Terraform is not in the repo; install it with `winget install
 HashiCorp.Terraform`, then `az login`.
 
 ```powershell
-cd terraform/persistent; cp terraform.tfvars.example terraform.tfvars
+cd terraform/platform; cp terraform.tfvars.example terraform.tfvars
 ```
 
 Fill it in - the file lists the `az` commands for each value - then:
 
 ```powershell
-terraform -chdir=terraform/persistent init
+terraform -chdir=terraform/platform init
 ```
 
 ```powershell
-terraform -chdir=terraform/persistent apply
+terraform -chdir=terraform/platform apply
 ```
 
-Do the same for `ephemeral/`, using **the same `name_suffix`**. Then write
+Do the same for `search/`, using **the same `name_suffix`**. Then write
 `api/.env` from the two fragments:
 
 ```powershell
-terraform -chdir=terraform/persistent output -raw env_file_fragment
+terraform -chdir=terraform/platform output -raw env_file_fragment
 ```
 
 ```powershell
-terraform -chdir=terraform/ephemeral output -raw env_file_fragment
+terraform -chdir=terraform/search output -raw env_file_fragment
 ```
 
 Those cover everything except Entra ID, the MCP token and the USDA key; see
@@ -93,11 +105,11 @@ Entra admin and run the `CREATE USER ... FROM EXTERNAL PROVIDER` block in
 ## The cycle
 
 ```powershell
-terraform -chdir=terraform/ephemeral apply
+terraform -chdir=terraform/search apply
 ```
 
 ```powershell
-terraform -chdir=terraform/ephemeral destroy
+terraform -chdir=terraform/search destroy
 ```
 
 `api/.env` does not change between cycles: the service name is derived from
@@ -116,8 +128,8 @@ cd api; uv run python -m evals.run_retrieval_eval --ingest
 
 **`name_suffix` is a variable, not a `random_string`.** Storage, Cosmos,
 Search and Cognitive Services names are globally unique, so they need a
-suffix. Generating it would defeat the whole arrangement: the ephemeral
-layer's state is discarded on every teardown, so a generated suffix would
+suffix. Generating it would defeat the whole arrangement: the search layer's
+state is discarded on every teardown, so a generated suffix would
 come back different, the search service would get a new name, and
 `SEARCH_ENDPOINT` would have to be re-copied every cycle.
 
@@ -136,7 +148,7 @@ that does not exist yet. The application still uses RBAC;
 **Search needs two roles.** `Search Index Data Contributor` writes documents
 but cannot create an index, so with it alone `rags.index_schema` fails with
 403 while ingestion looks like it ought to work. `Search Service Contributor`
-covers index management. Both are in `ephemeral/`, scoped to the service, so
+covers index management. Both are in `search/`, scoped to the service, so
 they are destroyed and recreated with it.
 
 **Entra ID app registrations are deliberately absent.** Recreating them
@@ -145,7 +157,7 @@ They are stable, they cost nothing, and they are better managed by hand.
 
 **`purge_soft_delete_on_destroy` on Cognitive Services.** Those accounts are
 soft-deleted on destroy and the name stays reserved, so a later apply under
-the same name fails until the deleted account is purged. The persistent layer
+the same name fails until the deleted account is purged. The platform layer
 is not meant to be destroyed often, but when it is, this is the difference
 between a clean re-apply and a manual `az cognitiveservices account purge`.
 
@@ -155,17 +167,37 @@ hash. When CI arrives, add the Linux one before the first pipeline run, or
 `terraform init` there will fail verification:
 
 ```powershell
-terraform -chdir=terraform/persistent providers lock -platform=linux_amd64 -platform=windows_amd64
+terraform -chdir=terraform/platform providers lock -platform=linux_amd64 -platform=windows_amd64
 ```
 
-**Local state.** The persistent layer creates a `tfstate` container for when
-you want a remote backend; `persistent/versions.tf` has the block to
-uncomment. The ephemeral layer stays local on purpose - its state is
-short-lived by design and nothing else reads it.
+**Local state.** The platform layer creates a `tfstate` container for when
+you want a remote backend; `platform/versions.tf` has the block to uncomment.
+The search layer stays local on purpose - its state is short-lived by design,
+and only `search/main.tf` reads the platform layer's state, through
+`terraform_remote_state` with a relative path.
+
+Because that state is local and gitignored, **renaming a layer folder does not
+move the state with it.** Whoever holds `terraform.tfstate` and
+`terraform.tfvars` has to move them into the new folder by hand. Terraform in
+an empty folder will cheerfully plan to create everything from scratch,
+including the three adopted resources it must never recreate.
 
 ## Not here yet
 
 Container Apps for the API, the three MCP servers and the ingestion worker,
 Static Web Apps for the UI, and the GitHub Actions workflow with OIDC
-federation. Those belong in `ephemeral/` when they arrive, since Container
-Apps scales to zero but the environment does not.
+federation.
+
+Those get a third layer, `app/`, rather than joining either of these. It is
+the deployment itself, so it is the one thing here meant to be stood up for a
+demo and destroyed afterwards - which only works if it has a state of its own.
+
+Two placement notes for when it is written. The apps' **user-assigned managed
+identity belongs in `platform/`**, with its data-plane role assignments,
+exactly as `azurerm_user_assigned_identity.sql` already does: a system-assigned
+identity would be destroyed along with the apps, so every bring-up would
+re-create five sets of role assignments, and on this subscription
+`az role assignment create` fails outright (see `docs/azure-resources.md`).
+And a consumption-only Container Apps environment carries **no** environment
+charge - that fee applies to Dedicated workload profiles - so nothing stands
+idle but ACR, at $0.17/day.

@@ -36,8 +36,8 @@ variable "name_suffix" {
     names are unique across all of Azure, so they need one.
 
     Pick 4-6 lowercase characters ONCE and keep them, here and in
-    ../ephemeral/terraform.tfvars. Deliberately a variable rather than a
-    `random_string`: the ephemeral layer's state is thrown away on every
+    ../search/terraform.tfvars. Deliberately a variable rather than a
+    `random_string`: the search layer's state is thrown away on every
     teardown, and a generated suffix would come back different, changing
     SEARCH_ENDPOINT and every piece of config that points at it.
   EOT

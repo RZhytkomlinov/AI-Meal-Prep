@@ -22,7 +22,7 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   alembic/            migrations
   tests/              pytest; no Azure needed
 simple_ui/            Vite + React + MSAL sign-in
-terraform/            persistent/ and ephemeral/ layers; see its README
+terraform/            platform/ and search/ layers; see its README
 docs/                 architecture notes, Azure inventory, ADRs
 ```
 
@@ -104,11 +104,14 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   (West Europe) and the whole stack costs **nothing**. Regenerate `api/.env`
   with `terraform -chdir=terraform/<layer> output -raw env_file_fragment`;
   never hand-edit the endpoints.
-- **Two Terraform layers, split by *potential* idle cost.**
-  `terraform/persistent/` holds Blob, Cosmos, Azure SQL, the Azure OpenAI
+- **Two Terraform layers, each named for its contents.**
+  `terraform/platform/` holds Blob, Cosmos, Azure SQL, the Azure OpenAI
   account and its deployments, Log Analytics, App Insights and every
-  data-plane role assignment. `terraform/ephemeral/` holds Azure AI Search
-  alone. On `search_sku = "free"` that layer costs nothing, so it is applied
+  data-plane role assignment. `terraform/search/` holds Azure AI Search
+  alone, because it is the only resource that *can* bill by the hour. A layer
+  is a state file, and a state file is the unit you can destroy without
+  `-target` going near the SQL database. The deployment itself gets a third
+  layer, `app/`, when Phase 4 arrives. On `search_sku = "free"` that layer costs nothing, so it is applied
   once and left up - the apply-before/destroy-after cycle only earns its keep
   on `basic`, which is what the semantic ranker requires.
 - **Everything sits on a free allowance, and two of them are fragile.**
@@ -129,7 +132,7 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   Terraform otherwise tries to register ~30 unrelated resource providers on
   every plan; all nine this project needs are registered already.
 - **`name_suffix` is a variable, never generated.** Globally-unique names need
-  a suffix, but the ephemeral layer's state is discarded on every teardown, so
+  a suffix, but the search layer's state is discarded on every teardown, so
   a `random_string` would come back different and change `SEARCH_ENDPOINT`.
   The same value must appear in both layers' tfvars.
 - **Search needs two roles, not one.** `Search Index Data Contributor` writes
@@ -303,7 +306,7 @@ has not changed.
   request (`.github/workflows/ci.yml`), in three parallel jobs. It needs no
   Azure and no secrets, because the suite fakes every network call. Build,
   deploy and the retrieval eval gate are not wired up: the gate needs the
-  ephemeral Search layer, which bills by the hour, so it belongs on a schedule
+  `search/` layer, which bills by the hour, so it belongs on a schedule
   rather than on every push.
 - No tracing. With CI in place it is the largest remaining gap, and the
   Foundry-versus-LangFuse question is still open - `docs/implementation-plan.md`

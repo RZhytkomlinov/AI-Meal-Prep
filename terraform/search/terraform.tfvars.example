@@ -2,7 +2,7 @@
 
 subscription_id = "00000000-0000-0000-0000-000000000000"
 
-# MUST match ../persistent/terraform.tfvars. Everything else about the
+# MUST match ../platform/terraform.tfvars. Everything else about the
 # teardown cycle depends on this producing the same search service name every
 # time.
 name_suffix = "ab12cd"

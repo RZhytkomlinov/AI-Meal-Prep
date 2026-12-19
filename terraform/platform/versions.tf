@@ -17,7 +17,7 @@ terraform {
   #     resource_group_name  = "<rg>"
   #     storage_account_name = "<storage account>"
   #     container_name       = "tfstate"
-  #     key                  = "persistent.tfstate"
+  #     key                  = "platform.tfstate"
   #   }
   #
   # and run `terraform init -migrate-state`.

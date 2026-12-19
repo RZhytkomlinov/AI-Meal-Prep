@@ -1,6 +1,6 @@
 /**
- * Persistent layer: everything that is either cheap to leave running or holds
- * data worth keeping.
+ * Platform layer: the stores, the model, observability and identity -
+ * everything the application depends on and nothing it is deployed as.
  *
  * Nothing here has a fixed hourly charge of any size. Azure OpenAI bills per
  * token, Cosmos is serverless and bills per request, the SQL database is
@@ -8,8 +8,8 @@
  * this volume. So this layer is applied once and left alone.
  *
  * The one resource with a real idle cost - Azure AI Search - lives in
- * ../ephemeral, which is applied and destroyed around a test session. See
- * ../README.md for the cycle.
+ * ../search, which can be applied and destroyed around a test session. See
+ * ../README.md for why each layer is separate.
  */
 
 locals {
@@ -28,7 +28,7 @@ locals {
     project     = var.project
     environment = var.environment
     managed_by  = "terraform"
-    layer       = "persistent"
+    layer       = "platform"
   }, var.tags)
 }
 
@@ -207,7 +207,7 @@ resource "azurerm_mssql_database" "main" {
   # Serverless General Purpose: compute pauses after an idle period and stops
   # billing. The trade is a cold start of roughly a minute on the first query
   # after a pause, which is fine for a dev environment and is the reason this
-  # database can sit in the persistent layer at all.
+  # database can sit in the platform layer at all.
   sku_name = "GP_S_Gen5_2"
 
   # Terraform defaults this to "Geo", which bills for geo-redundant backup
