@@ -1,7 +1,10 @@
 # Implementation plan
 
 Five phases from "imports crash" to "deployed, evaluated and on a resume".
-Phase 0 is complete; everything below it is the queue.
+Phases 0 to 2 are complete. Phase 4 is about half done - both Terraform layers
+are applied and CI runs - and Phase 3 has barely started, so the two have
+interleaved rather than running in order. Each bullet below says where it
+stands; `CLAUDE.md` carries the operational detail.
 
 ## Phase 0 - Foundation (done)
 
@@ -103,35 +106,75 @@ Phase 0 is complete; everything below it is the queue.
   review path with `interrupt()` stubbed, ingredient extraction and pantry
   matching, and MCP identity on both the client and the server side.
 
-## Phase 3 - Foundry: quality, safety, observability (~1.5 weeks)
+## Phase 3 - quality, safety, observability (~1.5 weeks, barely started)
 
-- Chat and embedding deployments in a Foundry project, keyless.
-- Tracing with `langchain-azure-ai`'s `AzureAIOpenTelemetryTracer` into
-  Application Insights, visible in Foundry's Traces view; token and cost per
-  run; correlated with request ids.
+- ~~Chat and embedding deployments, keyless.~~ **Done**, though not in a
+  Foundry project: they are on a classic `kind: OpenAI` account, which cannot
+  host one. `DefaultAzureCredential` throughout, no keys anywhere.
+- **Tracing. Not started, and the choice of tool is still open.** This plan
+  said `langchain-azure-ai`'s `AzureAIOpenTelemetryTracer` into Application
+  Insights, visible in Foundry's Traces view. A later decision reversed that
+  in favour of **Langfuse**, because the role this project is aimed at names
+  Langfuse specifically and it is vendor-neutral and self-hostable. Cost does
+  not decide it: Langfuse Cloud is free on Hobby and $29/month on Core, while
+  self-hosting needs six services (web, worker, Postgres, Redis, a mandatory
+  ClickHouse, blob storage) at ~$737/month on Container Apps; App Insights is
+  already provisioned and free under 5 GB/month. Both is possible - Langfuse
+  speaks OTel - so the realistic shape is traces to Langfuse and request
+  telemetry to App Insights. Either way: token and cost per run, correlated
+  with request ids, which is why this is done together with structured JSON
+  logs from Phase 4 rather than after them.
 - Content Safety / Prompt Shields on user input **and on retrieved recipe
   chunks** - an uploaded recipe is untrusted text reaching the model, which
-  is indirect prompt injection.
+  is indirect prompt injection. Partly pre-empted: `search_recipes` no longer
+  lets the model widen its own scope to other users' public uploads, so the
+  cross-user path is shut (PR #4). What remains is the classifier, and the
+  structural half - rendering retrieved chunks in a delimited data block
+  rather than inline in the prompt.
 - Offline evals with `azure-ai-evaluation`: groundedness, relevance, and
   custom evaluators for allergen-violation rate (must be zero), constraint
-  adherence, JSON validity, cost and latency. Golden dataset in the repo, run
-  in CI as a gate.
-- Prompts versioned as files under `prompts/` and loaded by name.
+  adherence, JSON validity, cost and latency. Not started. The *retrieval*
+  harness is separate, is finished and has been run - `api/evals/results.md`.
+  Both need the `search/` layer up, which is why the gate runs on a schedule
+  rather than on every push.
+- Prompts versioned as files under `prompts/` and loaded by name. Not started;
+  they are still literals in `agent/nodes/generate.py` and `evaluate.py`.
 
-## Phase 4 - Ship it (~1-1.5 weeks)
+## Phase 4 - Ship it (~1-1.5 weeks, about half done)
 
 - Azure Container Apps for the API, the three MCP servers and the ingestion
-  worker; Static Web Apps for the UI.
-- Bicep or Terraform for every resource and role assignment.
-- GitHub Actions: lint → types → tests → eval gate → build → deploy, using an
-  OIDC federated credential so no secrets are stored.
-- Per-user rate limiting, upload size limits, structured JSON logs.
+  worker; Static Web Apps for the UI. **Not started.** These get a third
+  Terraform layer, `app/`, so the deployment can be destroyed without
+  `-target` going near the adopted SQL database. One consumption-only
+  environment holds all five apps - the fee people associate with a Container
+  Apps environment is the Dedicated workload-profile one - and the MCP servers
+  take internal ingress only, because their token is a shared secret.
+- ~~Bicep or Terraform for every resource and role assignment.~~ **Done.**
+  Two layers, `terraform/platform/` and `terraform/search/`, both applied;
+  `terraform/README.md` explains why they are separate and what belongs in
+  `app/`.
+- GitHub Actions. **Half done:** `.github/workflows/ci.yml` runs lint, types
+  and tests on every push to `main` and every pull request, in three parallel
+  jobs, with no Azure and no secrets. Still to add: build, the eval gate and
+  deploy, with an OIDC federated credential so nothing is stored. Deploy goes
+  on `workflow_dispatch`, not on push - nothing is meant to stay deployed, so
+  a push-triggered deploy would sit red against a torn-down environment.
+- Per-user rate limiting (not started; it has to key on the Entra `oid`, not
+  the IP) and structured JSON logs (not started; `config/logger.py` is still
+  pipe-delimited text, and the request-id correlation makes this one change
+  with tracing). ~~Upload size limits~~ already shipped in Phase 1:
+  `ingestion.max_upload_bytes`, enforced in `recipe_service.py`.
 
 ## Phase 5 - Resume polish (~3-4 days)
 
 - README with an architecture diagram, a demo GIF, evaluation results and cost
-  per plan; ADRs for each real decision; a short demo video; a live URL behind
-  Entra sign-in.
+  per plan; ADRs for each real decision; a short demo video.
+- **No permanently live URL**, deliberately, reversing what this line used to
+  say. On the cheapest building blocks a cold start through a scale-to-zero
+  Container App in front of an auto-pausing serverless database demos worse
+  than a recording does, and an idle deployment bills for nothing anyone sees.
+  The evidence is the repository, a green deploy run in the public Actions
+  history, and the video - recorded while the stack is up, before teardown.
 
 ## Open decision
 
