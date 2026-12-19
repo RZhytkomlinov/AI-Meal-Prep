@@ -15,6 +15,7 @@ from app_lifespan import lifespan
 from config.logger import configure_logging
 from config.settings import Settings, get_settings
 from config.telemetry import configure_telemetry
+from exceptions.handlers import register_error_handlers
 from middleware import RequestContextMiddleware
 from routers import agent, auth, health, rag, user
 
@@ -61,6 +62,10 @@ def create_app(settings: Settings) -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
+
+    # Error bodies carry the request id, so a user can quote the one string
+    # that finds every log line for their request.
+    register_error_handlers(app)
 
     app.include_router(health.router)
     app.include_router(auth.router)

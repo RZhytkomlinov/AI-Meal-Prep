@@ -48,9 +48,22 @@ class RequestContextMiddleware:
         async def send_with_request_id(message: Message) -> None:
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers") or [])
-                headers.append((REQUEST_ID_HEADER, request_id.encode("latin-1")))
-                message = {**message, "headers": headers}
+                # Only if nobody set it already: the error handlers set it
+                # themselves, because their response does not pass through
+                # this wrapper, and appending a second copy would make the
+                # header read "<id>, <id>".
+                if not any(name.lower() == REQUEST_ID_HEADER for name, _ in headers):
+                    headers.append((REQUEST_ID_HEADER, request_id.encode("latin-1")))
+                    message = {**message, "headers": headers}
             await send(message)
+
+        # Also in the scope, not only the ContextVar, because Starlette's
+        # ServerErrorMiddleware sits *outside* this middleware: when an
+        # unhandled exception reaches its handler, this one's `finally` has
+        # already unbound the context. The scope is the same object there, so
+        # a 500 can still name its request - which is the case where an id
+        # matters most.
+        scope.setdefault("state", {})["request_id"] = request_id
 
         tokens = set_request_context(request_id=request_id)
         try:

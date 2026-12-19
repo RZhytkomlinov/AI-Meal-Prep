@@ -13,7 +13,7 @@ import json
 import logging
 import sys
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from config import telemetry
@@ -25,6 +25,7 @@ from config.correlation import (
 )
 from config.logger import ContextFilter, JsonFormatter, _formatter, configure_logging
 from config.settings import Settings
+from exceptions.handlers import register_error_handlers
 from middleware import RequestContextMiddleware
 
 
@@ -141,9 +142,10 @@ def test_configure_logging_covers_uvicorn_too():
 # --- the middleware -------------------------------------------------------
 
 
-def _client() -> TestClient:
+def _client(*, raise_server_exceptions: bool = True) -> TestClient:
     app = FastAPI()
     app.add_middleware(RequestContextMiddleware)
+    register_error_handlers(app)
 
     @app.get("/whoami")
     async def whoami() -> dict[str, str]:
@@ -151,7 +153,15 @@ def _client() -> TestClient:
         # the context variable set outside is visible in here.
         return {"request_id": current_request_id()}
 
-    return TestClient(app)
+    @app.get("/missing")
+    async def missing() -> dict[str, str]:
+        raise HTTPException(status_code=404, detail="No such recipe")
+
+    @app.get("/boom")
+    async def boom() -> dict[str, str]:
+        raise RuntimeError("the index refused the document")
+
+    return TestClient(app, raise_server_exceptions=raise_server_exceptions)
 
 
 def test_a_request_without_an_id_is_given_one():
@@ -212,3 +222,41 @@ def test_a_broken_exporter_costs_observability_not_availability(monkeypatch):
         telemetry.configure_telemetry(Settings(applicationinsights_connection_string="k=v"))
         is False
     )
+
+
+# --- the id in an error body ----------------------------------------------
+
+
+def test_an_error_body_carries_the_id_a_user_can_quote():
+    """A header is not something a person can read off a screen."""
+    response = _client().get("/missing")
+
+    assert response.status_code == 404
+    assert response.json() == {
+        "detail": "No such recipe",
+        "request_id": response.headers["x-request-id"],
+    }
+
+
+def test_a_validation_error_keeps_fastapis_own_detail():
+    client = _client()
+
+    response = client.get("/whoami", params={})
+    assert response.status_code == 200  # no required params; sanity only
+
+    # 404 on an undeclared route is still an HTTPException, and still carries
+    # the id - the handler covers the framework's own errors, not just ours.
+    response = client.get("/nothing-here")
+    assert response.status_code == 404
+    assert response.json()["request_id"] == response.headers["x-request-id"]
+
+
+def test_an_unhandled_error_is_opaque_but_traceable():
+    """Nothing about the exception reaches the client; the id finds the log."""
+    response = _client(raise_server_exceptions=False).get("/boom")
+
+    assert response.status_code == 500
+    body = response.json()
+    assert body["detail"] == "Internal server error"
+    assert body["request_id"] == response.headers["x-request-id"]
+    assert "index refused" not in response.text

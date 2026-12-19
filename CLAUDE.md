@@ -111,6 +111,16 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   back out of reach of a query. The middleware is raw ASGI on purpose:
   `BaseHTTPMiddleware` runs the handler in its own task, where a `ContextVar`
   set outside is invisible, and it breaks `/agent/stream`.
+- **The id is in the ASGI scope as well as the `ContextVar`, and that is not
+  redundant.** Starlette's `ServerErrorMiddleware` wraps the app *outside*
+  `RequestContextMiddleware`, so when an unhandled exception reaches its
+  handler this middleware's `finally` has already unbound the context: a 500
+  would name no request, which is the one case where the id matters most.
+  `exceptions/handlers.py` reads `request.state.request_id` first and the
+  context second, and sets the response header itself, because that response
+  never passes through the middleware's send wrapper. The wrapper therefore
+  only adds the header if nobody set it - otherwise it reads `<id>, <id>`.
+  `test_an_unhandled_error_is_opaque_but_traceable` is the regression test.
 - Timestamps use `models.base.utcnow()`, which compiles per dialect, so the
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
@@ -367,7 +377,14 @@ has not changed.
   reason to declare a `workload_profile` block at all.
 - **App Insights now receives logs, traces and metrics**, through
   `azure-monitor-opentelemetry` in `config/telemetry.py`, from the API, the
-  worker and the two MCP servers that take settings. It is a no-op without
+  worker and the two MCP servers that take settings. **Ingestion is keyless**:
+  the connection string is an endpoint, not a credential - its instrumentation
+  key only addresses the resource and cannot read telemetry back - so the
+  distro is given a `DefaultAzureCredential` and the resource carries
+  `local_authentication_enabled = false`, against the `Monitoring Metrics
+  Publisher` role Terraform already assigned. This is the one place a
+  *synchronous* credential is right: the exporter sends from its own thread,
+  not from the event loop. It is a no-op without
   `APPLICATIONINSIGHTS_CONNECTION_STRING`, so tests, `docker compose` and
   `uvicorn --reload` need no Azure resource, and a failed setup logs and
   carries on rather than taking the process down. The distro also

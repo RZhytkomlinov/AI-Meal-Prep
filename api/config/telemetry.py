@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 
+from azure.identity import DefaultAzureCredential
 from azure.monitor.opentelemetry import configure_azure_monitor
 
 from config.logger import APP_NAMESPACES, get_logger
@@ -85,12 +86,25 @@ def configure_telemetry(settings: Settings) -> bool:
     try:
         configure_azure_monitor(
             connection_string=connection_string,
+            # Keyless, like every other service here. The connection string is
+            # an *endpoint*, not a credential: its instrumentation key only
+            # addresses the resource and cannot read telemetry back, so it is
+            # not a secret in the sense a key or a SAS token is. Passing a
+            # credential makes ingestion itself Entra-authenticated, which is
+            # what lets `local_authentication_enabled = false` stand on the
+            # resource.
+            #
+            # The synchronous credential is correct here, unusually: the
+            # exporter sends from its own background thread, not from the
+            # event loop, so an async credential would be the wrong shape and
+            # there is nothing to block.
+            credential=DefaultAzureCredential(),
             logger_name=PRIMARY_NAMESPACE,
         )
     except Exception:
         # Telemetry is not worth failing a deployment over: a bad connection
-        # string, a blocked egress route or a transient outage should cost
-        # observability, not availability.
+        # string, no managed identity, a blocked egress route or a transient
+        # outage should cost observability, not availability.
         logger.exception("Application Insights: setup failed, continuing without it")
         return False
 
