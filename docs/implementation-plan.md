@@ -1,9 +1,9 @@
 # Implementation plan
 
-Five phases from "imports crash" to "deployed, evaluated and on a resume".
-Phases 0 to 2 are complete. Phase 4 is about half done - both Terraform layers
-are applied and CI runs - and Phase 3 has barely started, so the two have
-interleaved rather than running in order. Each bullet below says where it
+Six phases from "imports crash" to "deployed, evaluated and on a resume".
+Phases 0 to 2 are complete. Phase 4 is about two thirds done - both Terraform
+layers are applied, CI runs and the logs are structured - and Phase 3 has
+barely started, so the two have interleaved rather than running in order. Each bullet below says where it
 stands; `CLAUDE.md` carries the operational detail.
 
 ## Phase 0 - Foundation (done)
@@ -169,7 +169,112 @@ stands; `CLAUDE.md` carries the operational detail.
   instead, there being no request to inherit one from. ~~Upload size limits~~ already shipped in Phase 1:
   `ingestion.max_upload_bytes`, enforced in `recipe_service.py`.
 
-## Phase 5 - Resume polish (~3-4 days)
+## Phase 5 - Photo and scanned-PDF upload, with OCR (~3-4 days, not started)
+
+"Take a photo of a recipe" is the upload a phone user actually reaches for, and
+nothing here supports it. The pipeline accepts PDF, DOCX, HTML, Markdown and
+text, but every one of those paths assumes a text layer; a photo of a cookbook
+page and a scanned PDF both have none, so today they index as an empty
+document. Azure Document Intelligence's `prebuilt-read` closes that.
+
+### Where it goes
+
+Called from the **worker**, never from the request - the same rule as the rest
+of ingestion.
+
+- `rags/parsers.py` stays synchronous and network-free, because it is pure and
+  the test suite depends on that. So `sniff_extension` only learns to
+  recognise images - JPEG `FF D8 FF`, PNG `89 50 4E 47`, TIFF `II*\0` and
+  `MM\0*`, WebP `RIFF....WEBP`, HEIC/HEIF `ftyp(heic|heix|mif1)` at offset 4 -
+  and maps them to a parser that raises "this one needs OCR". It does not make
+  the call.
+- `rags/ocr.py` holds `DocumentOcr`: async, `azure-ai-documentintelligence`,
+  `begin_analyze_document("prebuilt-read", ...)`, returning text plus
+  per-page confidence. Built in `ExternalServices.create(settings,
+  only={"ocr", ...})` and reached through a dependency, keyless like
+  everything else.
+- The worker branches on the sniffed type and hands the text back to the
+  existing path - chunking, deterministic allergen tagging, LLM metadata
+  extraction, embedding, indexing. OCR'd text is text; nothing downstream
+  changes, which is the point.
+- `recipe_document` gains `ocr_pages` and `ocr_confidence` (one migration) and
+  a `status` of `ocr`, so `GET /recipes/{id}` can say "reading your photo"
+  instead of sitting on `processing` for twenty seconds.
+- Terraform `platform/` gains one `azurerm_cognitive_account`,
+  `kind = "FormRecognizer"`, `sku_name = var.document_intelligence_sku`
+  defaulting to `F0`, with `custom_subdomain_name` set - **keyless Entra auth
+  needs a custom subdomain; the regional endpoint accepts keys only** - plus a
+  `Cognitive Services User` role assignment.
+
+### The cheapest version, by how much each lever saves
+
+1. **Do not OCR what already has text.** Most "PDF of a recipe" is
+   born-digital. `parse_pdf` runs first and OCR is the fallback, entered only
+   when the text layer yields under ~50 characters a page. Free to build, and
+   it removes most of the bill.
+2. **Stay on F0 while this is a portfolio.** Free, about 500 pages a month.
+   Two of its limits have to live in the code rather than in a comment: F0
+   returns **only the first two pages** of any request, and caps a file at
+   **4 MB** against S0's 500 MB. So the page cap is a setting the worker
+   checks, and a 30-page PDF fails its row with a readable reason instead of
+   being silently truncated to two pages.
+3. **Downscale in the browser.** A phone photo is 3-8 MB and 4000px wide, and
+   `prebuilt-read` gains nothing above roughly 2000px on the long edge. A
+   canvas resize to 2048px at JPEG q0.8 lands at 300-600 KB: inside F0's cap,
+   cheaper to store, faster to upload on mobile data, and about one function
+   in `simple_ui`.
+4. **Persist the OCR text before anything that can fail after it.** The worker
+   already retries on `dequeue_count`, and as written every retry would
+   re-bill the OCR. Writing the text back to blob as
+   `ocr-cache/<sha256-of-content>.txt` makes a retry free, and a re-upload of
+   the same photo free as well. Blob storage is about $0.018 per GB-month
+   against $1.50 per 1,000 pages; the cache pays for itself on the first
+   retry.
+5. **One service, not two.** Azure Vision 4.0's Read is the same $1.50 per
+   1,000 at the first tier and does not accept PDFs, so a second resource
+   would buy nothing but another endpoint, another role assignment and another
+   code path.
+
+### What it costs
+
+- Born-digital uploads: **$0** - they never reach the OCR call.
+- F0: the first ~500 pages a month free.
+- S0 `prebuilt-read`: **$1.50 per 1,000 pages** to 1M a month, $0.60 after
+  (West Europe, list, from the retail prices API).
+- **Nothing standing.** A Cognitive Services account with no calls bills
+  nothing, so unlike Azure AI Search this one can be left applied between
+  demos.
+
+At this project's volume - 23 recipes, an eval corpus and a demo video - the
+answer is $0, and it stays $0 at any volume a reviewer will generate.
+
+### Considered and rejected
+
+- **gpt-4o vision**, which would need no new resource at all, being already
+  deployed. About 1,300 input and 600 output tokens for a recipe photo is
+  roughly **$0.009 a photo - six times `prebuilt-read`** - and it is
+  generative where this has to be literal. The allergen guard is only as good
+  as the ingredient line it reads, and a model that half-sees "peanut oil" can
+  return a clean, plausible line that was never on the page; `prebuilt-read`
+  returns a confidence number per line instead. Cost and safety agree for
+  once.
+- **Tesseract inside the worker image.** Free of licence, paid for in
+  vCPU-seconds, ~100 MB of image, and weakest exactly where this feature
+  lives: an angled phone photo of a curved cookbook page.
+- **`prebuilt-layout` or a custom model**, at $10 and $30 per 1,000 pages. A
+  recipe is not a form, and `rags/chunking.py` already finds a title, an
+  ingredient list and a method in plain text.
+
+### Two notes for whoever builds it
+
+- The 500-pages-a-month figure comes from Microsoft's Q&A rather than the
+  service-limits page; the two-page cap and the 4 MB file limit are official.
+  Treat the quota as approximate and watch the account's usage metric.
+- Phase 3's Content Safety work covers this too. OCR'd text is still
+  untrusted text from an upload heading for the model, so a photo is the same
+  indirect-injection surface as an uploaded `.txt` - no better, no worse.
+
+## Phase 6 - Resume polish (~3-4 days)
 
 - README with an architecture diagram, a demo GIF, evaluation results and cost
   per plan; ADRs for each real decision; a short demo video.
