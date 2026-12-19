@@ -56,6 +56,15 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## Conventions
 
+- **The notes are part of the change.** Every pull request updates `CLAUDE.md`
+  and `docs/implementation-plan.md` in the same commits as the code, not
+  afterwards: a phase that moved, a count that changed, a decision that was
+  taken, an item that turns out to have shipped already. Both files have gone
+  stale once - they still said Phases 3 and 4 were untouched four merged pull
+  requests later - and a stale note is worse than none, because the next
+  session trusts it and acts on it. If a change genuinely leaves both files
+  unaltered, say so in the pull request rather than leaving a reader to
+  wonder whether it was forgotten.
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
 - **One settings object.** `config/settings.py` composes per-service groups.
@@ -199,12 +208,17 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 ## State of play
 
 Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
-Phases 3 (tracing, safety, evals) and 4 (deploy, IaC, CI) are not started.
-`docs/implementation-plan.md` has the per-phase detail.
+Phase 4 is about half done: both Terraform layers are written and applied, and
+CI runs lint, types and tests on every push and pull request. What is left of
+it is the deployment itself - Container Apps, Static Web Apps, the deploy job -
+plus per-user rate limiting and structured JSON logs. Phase 3 has barely
+started: the deployments are keyless and the retrieval evals are run and
+recorded, leaving tracing, Content Safety, offline agent evals and versioned
+prompts. `docs/implementation-plan.md` has the per-phase detail.
 
 ### The one thing to know first
 
-**The suite now runs: 349 passed, `ruff check` and `ruff format` clean.** Up
+**The suite now runs: 355 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
@@ -296,6 +310,20 @@ has not changed.
   the tell. Fix for the session, as administrator:
   `netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4` (restore with
   `35 4`).
+- **The Terraform state lives in the main checkout**, as
+  `terraform/platform/terraform.tfstate` and `terraform/search/terraform.tfstate`
+  with the real `terraform.tfvars` beside each. It is local, gitignored and
+  the only copy there is - losing it means re-importing three adopted
+  resources by hand. `search/main.tf` reads the platform layer's state through
+  a relative path, so the two folders have to stay siblings. It lived in a
+  disposable git worktree until 2026-12-19; do not leave it in one again. The
+  backend block in `platform/versions.tf` is ready to uncomment when a remote
+  backend is worth it, and the `tfstate` container already exists.
+- **`TF_PLUGIN_CACHE_DIR` is set** to `C:\Users\Acer\.terraform.d\plugin-cache`
+  and seeded with azurerm 4.81.0, so `terraform init` in a new layer needs no
+  network at all - which matters because of the IPv6 problem above, the
+  provider being 250 MB, and a third layer coming. On Windows Terraform copies
+  out of the cache rather than symlinking, so it saves downloads, not disk.
 - **The eval numbers are recorded** in `api/evals/results.md` and the
   README: 40 questions over the 23-recipe corpus, where vector retrieval
   beats keyword (MRR 0.958 against 0.865) and, against the plan's
@@ -308,20 +336,51 @@ has not changed.
   deploy and the retrieval eval gate are not wired up: the gate needs the
   `search/` layer, which bills by the hour, so it belongs on a schedule
   rather than on every push.
+- **Nothing is meant to stay deployed.** The evidence is the repository, a
+  green deploy run in the public Actions history and a recorded demo - not a
+  live URL. On the cheapest building blocks a cold start through a
+  scale-to-zero Container App in front of an auto-pausing serverless database
+  demos worse than a video does. So `app/` is built to be stood up and torn
+  down, and the deploy job belongs on `workflow_dispatch`: a push-triggered
+  deploy into a torn-down environment would only ever sit red. The one thing
+  this does not excuse is never running it - "it would deploy" is not
+  evidence, and this repository has already been bitten once by code that was
+  only ever checked statically.
+- **What the deployment costs** (Poland Central, list, from
+  `prices.azure.com/api/retail/prices` - the pricing page itself renders the
+  rates as `$-`): ACR Basic $0.1666/day with 10 GB included, which is the only
+  standing charge; a **consumption-only** Container Apps environment has no
+  environment fee, because the $0.10/hour `Environment Management Hour` meter
+  applies to Dedicated workload profiles; compute is $0.0864 per vCPU-hour and
+  $0.0108 per GiB-hour while a replica is awake. Consumption caps at 4 vCPU /
+  8 GiB per replica, far above anything the five services need, so there is no
+  reason to declare a `workload_profile` block at all.
 - No tracing. With CI in place it is the largest remaining gap, and the
-  Foundry-versus-LangFuse question is still open - `docs/implementation-plan.md`
-  says Foundry into App Insights, which a later decision reversed.
+  Foundry-versus-Langfuse question is still open - `docs/implementation-plan.md`
+  says Foundry into App Insights, which a later decision reversed. The costs
+  are lopsided, so this is a preference rather than a budget question:
+  Langfuse Cloud is free on Hobby (50k units/month, 30-day retention) and $29
+  a month on Core, while **self-hosting it means six services** - web, worker,
+  Postgres, Redis, ClickHouse (mandatory; their docs say no other OLAP backend
+  is supported) and blob storage, 9 vCPU and 21.5 GiB at their stated
+  minimums. That is roughly $737 a month on Container Apps, or $126 on one VM
+  running the compose stack their own docs call unfit for production. App
+  Insights is already provisioned and its first 5 GB/month of ingestion is
+  free. Langfuse is OTel-based, so it is not either/or: traces to Langfuse,
+  request telemetry and logs to App Insights.
 - Four unmanaged Azure AI Foundry leftovers clutter `rg-aib2bsaas`:
   `rzhytkomlinov-3997-resource` and its `-logs`, `-appinsights` and Smart
   Detection rule. Created because browsing models in the portal demands a
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
-- `origin` is the GitHub repo and `main` is pushed. Two pull requests have
-  merged: #1 (settings injection, the `ExternalServices` composition root)
-  and #2 (both Terraform layers applied, the eval numbers, Azure OpenAI
-  auth). Branch from a freshly fetched `origin/main` - a local `main` left
-  over from before #1 is five commits of squashed history behind and
-  branching from it collides across ~77 files.
+- `origin` is the GitHub repo and `main` is pushed and in sync. Six pull
+  requests have merged: #1 settings injection and the `ExternalServices`
+  composition root, #2 both Terraform layers applied plus the eval numbers and
+  Azure OpenAI auth, #3 mypy clean and the notes made true, #4 the retrieval
+  scope taken off the model, #5 CI, #6 the Terraform layers renamed. Branch
+  from a freshly fetched `origin/main`. (The old warning about a local `main`
+  five squashed commits behind no longer applies: it was reset to
+  `origin/main`, so a pull is now an ordinary fast-forward.)
 - The MCP internal token is a shared secret, not a per-user credential, so the
   tool servers belong on the API's own network, never the open internet.
 - `api/api.zip` is a stale pre-repo snapshot sitting in the working tree. It is
