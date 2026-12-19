@@ -16,7 +16,7 @@ from config.logger import configure_logging
 from config.settings import Settings, get_settings
 from config.telemetry import configure_telemetry
 from exceptions.handlers import register_error_handlers
-from middleware import RequestContextMiddleware
+from middleware import RequestMetadataMiddleware
 from routers import agent, auth, health, rag, user
 
 DESCRIPTION = """
@@ -53,7 +53,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     # Outermost, so a request rejected by CORS or by auth still gets an id and
     # still appears in the logs with one.
-    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(RequestMetadataMiddleware)
 
     app.add_middleware(
         CORSMiddleware,

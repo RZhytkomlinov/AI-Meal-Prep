@@ -21,8 +21,8 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
 
-from config.correlation import user_id_var
 from config.logger import logger
+from config.request_metadata import user_id_var
 from config.settings import EntraSettings, Settings
 from dependencies.db_deps import get_app_settings, get_external
 from dependencies.service_deps import get_user_service
@@ -104,7 +104,7 @@ async def get_current_user(
     user = await user_service.get_or_create_user_from_sso(claims)
     # Make the subject available to logging and tracing. The context variable
     # is what puts user_id on every log line emitted from here on, including
-    # lines from libraries; RequestContextMiddleware resets it when the
+    # lines from libraries; RequestMetadataMiddleware resets it when the
     # request ends, so nothing leaks into the next one on this task.
     request.state.user_id = user.id
     user_id_var.set(str(user.id))

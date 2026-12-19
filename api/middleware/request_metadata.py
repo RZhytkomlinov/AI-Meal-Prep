@@ -17,10 +17,10 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
-from config.correlation import (
+from config.request_metadata import (
     new_request_id,
-    reset_request_context,
-    set_request_context,
+    reset_request_metadata,
+    set_request_metadata,
 )
 
 Scope = MutableMapping[str, Any]
@@ -31,7 +31,7 @@ Send = Callable[[Message], Awaitable[None]]
 REQUEST_ID_HEADER = b"x-request-id"
 
 
-class RequestContextMiddleware:
+class RequestMetadataMiddleware:
     def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]) -> None:
         self.app = app
 
@@ -65,9 +65,9 @@ class RequestContextMiddleware:
         # matters most.
         scope.setdefault("state", {})["request_id"] = request_id
 
-        tokens = set_request_context(request_id=request_id)
+        tokens = set_request_metadata(request_id=request_id)
         try:
             await self.app(scope, receive, send_with_request_id)
         finally:
             # A task from a pool must not inherit the previous request's id.
-            reset_request_context(tokens)
+            reset_request_metadata(tokens)

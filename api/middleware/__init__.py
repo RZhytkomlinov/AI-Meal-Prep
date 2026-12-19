@@ -1,5 +1,5 @@
 """ASGI middleware. HTTP-layer concerns only; nothing here holds logic."""
 
-from middleware.request_context import RequestContextMiddleware
+from middleware.request_metadata import RequestMetadataMiddleware
 
-__all__ = ["RequestContextMiddleware"]
+__all__ = ["RequestMetadataMiddleware"]

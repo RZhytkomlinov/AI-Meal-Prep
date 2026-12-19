@@ -24,8 +24,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from config.correlation import UNSET, current_request_id
 from config.logger import get_logger
+from config.request_metadata import UNSET, current_request_id
 
 logger = get_logger()
 
@@ -34,7 +34,7 @@ def _request_id(request: Request) -> str:
     """The scope first, the context second.
 
     An unhandled exception is handled by ServerErrorMiddleware, which wraps
-    this app *outside* RequestContextMiddleware - so by then the context
+    this app *outside* RequestMetadataMiddleware - so by then the context
     variable has been unbound and only the scope still knows the id.
     """
     from_scope = getattr(request.state, "request_id", None)

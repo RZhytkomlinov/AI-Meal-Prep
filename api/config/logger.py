@@ -30,7 +30,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from config.correlation import UNSET, current_request_id, current_user_id
+from config.request_metadata import UNSET, current_request_id, current_user_id
 from config.settings import Settings
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -73,7 +73,7 @@ _RESERVED = frozenset(
 )
 
 
-class ContextFilter(logging.Filter):
+class RequestMetadataFilter(logging.Filter):
     """Copy the correlation ids onto the record.
 
     A filter rather than a ``LoggerAdapter`` because it applies to records from
@@ -141,7 +141,7 @@ def configure_logging(settings: Settings) -> None:
     """Attach handlers and the level from ``settings``. Idempotent."""
     formatter = _formatter(settings)
     level = settings.log_level.upper()
-    context_filter = ContextFilter()
+    context_filter = RequestMetadataFilter()
 
     for namespace in APP_NAMESPACES:
         target = logging.getLogger(namespace)

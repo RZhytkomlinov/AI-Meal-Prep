@@ -104,9 +104,11 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   than by a prompt.
 - **Logs are JSON everywhere but a laptop, and every line carries a request
   id.** `config/logger.py` picks the formatter from `log_format` ("auto" means
-  text on `APP_ENV=local`); the id comes from a `ContextVar` set by
-  `RequestContextMiddleware`, injected by a `logging.Filter` rather than
-  passed by callers, so library and uvicorn lines carry it too. Add a field
+  text on `APP_ENV=local`). Three parts share one name, so that each says what
+  it does: `config/request_metadata.py` **holds** the `ContextVar`s,
+  `RequestMetadataMiddleware` **sets** them once per request, and
+  `RequestMetadataFilter` **injects** them into every record - a filter rather
+  than a caller's argument, so library and uvicorn lines carry them too. Add a field
   with `extra={...}` - never by formatting it into the message, which puts it
   back out of reach of a query. The middleware is raw ASGI on purpose:
   `BaseHTTPMiddleware` runs the handler in its own task, where a `ContextVar`
@@ -117,7 +119,7 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   handler this middleware's `finally` has already unbound the context: a 500
   would name no request, which is the one case where the id matters most.
   `exceptions/handlers.py` reads `request.state.request_id` first and the
-  context second, and sets the response header itself, because that response
+  `ContextVar` second, and sets the response header itself, because that response
   never passes through the middleware's send wrapper. The wrapper therefore
   only adds the header if nobody set it - otherwise it reads `<id>, <id>`.
   `test_an_unhandled_error_is_opaque_but_traceable` is the regression test.

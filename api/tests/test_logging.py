@@ -17,16 +17,16 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from config import telemetry
-from config.correlation import (
+from config.logger import JsonFormatter, RequestMetadataFilter, _formatter, configure_logging
+from config.request_metadata import (
     UNSET,
     current_request_id,
-    reset_request_context,
-    set_request_context,
+    reset_request_metadata,
+    set_request_metadata,
 )
-from config.logger import ContextFilter, JsonFormatter, _formatter, configure_logging
 from config.settings import Settings
 from exceptions.handlers import register_error_handlers
-from middleware import RequestContextMiddleware
+from middleware import RequestMetadataMiddleware
 
 
 def _record(**kwargs) -> logging.LogRecord:
@@ -45,7 +45,7 @@ def _record(**kwargs) -> logging.LogRecord:
 
 
 def _emit(record: logging.LogRecord) -> dict:
-    ContextFilter().filter(record)
+    RequestMetadataFilter().filter(record)
     return json.loads(JsonFormatter().format(record))
 
 
@@ -93,19 +93,19 @@ def test_an_unserialisable_extra_does_not_break_the_log_call():
 
 
 def test_the_filter_stamps_the_current_request_id():
-    tokens = set_request_context(request_id="req-1", user_id="user-9")
+    tokens = set_request_metadata(request_id="req-1", user_id="user-9")
     try:
         payload = _emit(_record())
     finally:
-        reset_request_context(tokens)
+        reset_request_metadata(tokens)
 
     assert payload["request_id"] == "req-1"
     assert payload["user_id"] == "user-9"
 
 
 def test_the_context_is_unbound_again_afterwards():
-    tokens = set_request_context(request_id="req-2")
-    reset_request_context(tokens)
+    tokens = set_request_metadata(request_id="req-2")
+    reset_request_metadata(tokens)
 
     assert current_request_id() == UNSET
 
@@ -144,7 +144,7 @@ def test_configure_logging_covers_uvicorn_too():
 
 def _client(*, raise_server_exceptions: bool = True) -> TestClient:
     app = FastAPI()
-    app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(RequestMetadataMiddleware)
     register_error_handlers(app)
 
     @app.get("/whoami")

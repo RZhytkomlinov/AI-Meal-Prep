@@ -12,9 +12,9 @@ import asyncio
 import contextlib
 
 from config.clients import AzureClients
-from config.correlation import UNSET, reset_request_context, set_request_context
 from config.database import Database
 from config.logger import get_logger
+from config.request_metadata import UNSET, reset_request_metadata, set_request_metadata
 from config.settings import Settings
 from cruds.recipe_document import RecipeDocumentCRUD
 from rags.embeddings import Embedder
@@ -102,14 +102,14 @@ class IngestionWorker:
         # Ingestion is the one path with no HTTP request to inherit an id from,
         # so the document id becomes the correlation key: every line for one
         # upload, across however many retries, shares it.
-        tokens = set_request_context(
+        tokens = set_request_metadata(
             request_id=f"ingest-{message.document_id}",
             user_id=str(message.user_id or UNSET),
         )
         try:
             await self._ingest(received, message)
         finally:
-            reset_request_context(tokens)
+            reset_request_metadata(tokens)
 
     async def _ingest(self, received: ReceivedMessage, message: IngestionMessage) -> None:
         logger.info("Ingesting %s (attempt %d)", message.source_blob, received.dequeue_count)
