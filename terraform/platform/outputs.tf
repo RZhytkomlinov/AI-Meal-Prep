@@ -1,6 +1,6 @@
 output "resource_group_name" {
   value       = azurerm_resource_group.main.name
-  description = "Consumed by the ephemeral layer through terraform_remote_state."
+  description = "Consumed by the search layer through terraform_remote_state."
 }
 
 output "location" {
@@ -9,7 +9,7 @@ output "location" {
 
 output "developer_principal_id" {
   value       = var.developer_principal_id
-  description = "Passed through so the ephemeral layer grants Search roles to the same identity."
+  description = "Passed through so the search layer grants Search roles to the same identity."
 }
 
 output "naming" {
@@ -18,7 +18,7 @@ output "naming" {
     environment = var.environment
     name_suffix = var.name_suffix
   }
-  description = "So the ephemeral layer names the search service the same way."
+  description = "So the search layer names the search service the same way."
 }
 
 output "blob_account_url" {
@@ -44,7 +44,7 @@ output "applicationinsights_connection_string" {
 
 output "env_file_fragment" {
   description = <<-EOT
-    The persistent half of api/.env. Print it with
+    The platform layer's half of api/.env. Print it with
     `terraform output -raw env_file_fragment`. Every key is deliberately
     blank: this layer is keyless throughout.
   EOT
