@@ -99,22 +99,26 @@ resource "azurerm_role_assignment" "service_contributor" {
   principal_id         = local.platform.developer_principal_id
 }
 
-# The deployed apps query the index as the user-assigned identity. Index Data
-# Contributor alone cannot create an index, which is why `rags.index_schema`
-# needs Service Contributor as well - the API only reads, but the same pair is
-# assigned so an operator can rebuild the index from the deployed image too.
+# The deployed apps query and write documents as the user-assigned identity.
+#
+# This role and no more. `Search Service Contributor` would additionally let
+# the holder create and delete indexes, and nothing running as this identity
+# needs that: the API only queries, the worker only writes documents, and
+# `rags/index_schema.py` is a `python -m` CLI run by a person, whose
+# `developer_principal_id` already holds both roles above. Granting it so that
+# an operator could rebuild the index from inside the deployed image would put
+# destructive rights over the index on every internet-facing API replica - and
+# the index filter is what scopes a query to one user and enforces the allergen
+# taxonomy, so it is the last thing to hand to a compromised container.
+#
+# `try` rather than a bare reference: this output does not exist in a platform
+# state written before it was added, and reading a missing key off
+# `terraform_remote_state.outputs` is a hard error rather than null, which
+# would fail this layer's plan outright instead of skipping the assignment.
 resource "azurerm_role_assignment" "app_index_data_contributor" {
-  count = local.platform.managed_identity_principal_id != null ? 1 : 0
+  count = try(local.platform.managed_identity_principal_id, null) != null ? 1 : 0
 
   scope                = azurerm_search_service.main.id
   role_definition_name = "Search Index Data Contributor"
-  principal_id         = local.platform.managed_identity_principal_id
-}
-
-resource "azurerm_role_assignment" "app_service_contributor" {
-  count = local.platform.managed_identity_principal_id != null ? 1 : 0
-
-  scope                = azurerm_search_service.main.id
-  role_definition_name = "Search Service Contributor"
   principal_id         = local.platform.managed_identity_principal_id
 }

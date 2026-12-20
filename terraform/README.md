@@ -56,6 +56,22 @@ dependency between them, and the app reaches Search directly through
 `azure-search-documents` in `rags/retriever.py` rather than through a Foundry
 connection. So destroying Search leaves nothing dangling.
 
+## Apply order
+
+**`platform/` first, always, and re-apply it before the others after any change
+to its outputs.** `search/` and `app/` read it through
+`terraform_remote_state`, and a Terraform output only exists once it has been
+applied - reading a key that is not in the state blob yet is a hard error, not
+a null, so the dependent layer fails at *plan* time with
+`This object does not have an attribute named ...`. It is not a dependency
+Terraform can see or order for you, because the layers are separate state
+files on purpose.
+
+`search/main.tf` reads the one output it can survive without through `try`, so
+that a stale platform state only costs it a role assignment. `app/` cannot do
+the same - it needs every endpoint - so if it will not plan, apply `platform/`
+and try again.
+
 ## First time
 
 Terraform is not in the repo; install it with `winget install
@@ -63,12 +79,17 @@ HashiCorp.Terraform`, then `az login`.
 
 ```powershell
 cd terraform/platform; cp terraform.tfvars.example terraform.tfvars
+cp ../backend.hcl.example ../backend.hcl
 ```
 
-Fill it in - the file lists the `az` commands for each value - then:
+Fill both in - the tfvars file lists the `az` commands for each value, and
+`backend.hcl` names the storage account that holds state. On a *fresh*
+subscription that account does not exist yet, so comment out the `backend`
+block in `platform/versions.tf` for the first apply and migrate afterwards;
+against the account that is already there, go straight to:
 
 ```powershell
-terraform -chdir=terraform/platform init
+terraform -chdir=terraform/platform init -backend-config=../backend.hcl
 ```
 
 ```powershell
@@ -162,9 +183,13 @@ is not meant to be destroyed often, but when it is, this is the difference
 between a clean re-apply and a manual `az cognitiveservices account purge`.
 
 **The lock files are committed**, so an apply six months from now resolves
-the same provider version. They currently carry only the `windows_amd64`
-hash. When CI arrives, add the Linux one before the first pipeline run, or
-`terraform init` there will fail verification:
+the same provider version. Each carries one `h1:` hash, for `windows_amd64`,
+and twelve `zh:` hashes. That is not the gap it looks like: `zh:` hashes come
+from the registry's signed index and cover every platform, so `terraform init`
+on a Linux runner verifies against those and then records its own `h1:`. An
+earlier note here claimed CI would fail verification; it will not. What *would*
+fail is `init -lockfile=readonly`, because the new `h1:` cannot be written. If
+the deploy workflow ever wants that, pre-populate both platforms:
 
 ```powershell
 terraform -chdir=terraform/platform providers lock -platform=linux_amd64 -platform=windows_amd64

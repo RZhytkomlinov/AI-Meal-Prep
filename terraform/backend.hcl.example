@@ -14,5 +14,5 @@
 # to it - so the deploy workflow passes them as plain `vars`, not secrets.
 # Authentication is keyless: `use_azuread_auth = true` in each versions.tf.
 
-resource_group_name  = "rg-aib2bsaas"
-storage_account_name = "aib2bdevsaas1"
+resource_group_name  = "rg-example"
+storage_account_name = "mealplandevab12cd"

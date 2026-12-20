@@ -186,9 +186,16 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   a suffix, but the search layer's state is discarded on every teardown, so
   a `random_string` would come back different and change `SEARCH_ENDPOINT`.
   The same value must appear in both layers' tfvars.
-- **Search needs two roles, not one.** `Search Index Data Contributor` writes
-  documents but cannot create an index, so `rags.index_schema` 403s with it
-  alone. `Search Service Contributor` covers index management.
+- **Search needs two roles, not one - but only for a person.**
+  `Search Index Data Contributor` writes documents but cannot create an index,
+  so `rags.index_schema` 403s with it alone; `Search Service Contributor`
+  covers index management. `developer_principal_id` gets both, because it runs
+  that CLI. **The apps' managed identity gets only the first**, deliberately:
+  the API queries and the worker writes documents, neither creates an index,
+  and the index filter is what scopes a query to one user and enforces the
+  allergen taxonomy - so index management is the last right to hand an
+  internet-facing container. If you ever rebuild the index from inside the
+  deployed image it will 403, and that is the trade.
 - A teardown destroys the index and its documents. Rebuild with
   `python -m rags.index_schema` then `--ingest`; `.env` does not change.
 
@@ -397,10 +404,16 @@ has not changed.
   **Never `terraform destroy` the platform layer**: it would delete the account
   holding its own state, mid-destroy. Pull the state local first.
 - **`TF_PLUGIN_CACHE_DIR` is set** to `C:\Users\Acer\.terraform.d\plugin-cache`
-  and seeded with azurerm 4.81.0, so `terraform init` in a new layer needs no
-  network at all - which matters because of the IPv6 problem above, the
-  provider being 250 MB, and a third layer coming. On Windows Terraform copies
-  out of the cache rather than symlinking, so it saves downloads, not disk.
+  and seeded with azurerm 4.81.0, so `terraform init` in a new layer downloads
+  no provider - which matters because of the IPv6 problem above and the
+  provider being 250 MB. On Windows Terraform copies out of the cache rather
+  than symlinking, so it saves downloads, not disk. It is **not** set in every
+  shell, and when it is unset `init` queries `registry.terraform.io` even with
+  a matching lock file and a populated `.terraform/providers` - which on this
+  network fails about half the time. `init -plugin-dir=<cache>` skips the
+  registry outright and is the reliable form; it leaves the lock file alone.
+  The backend itself does need network now, to the storage account, but that
+  is over IPv4 and has been steady.
 - **The eval numbers are recorded** in `api/evals/results.md` and the
   README: 40 questions over the 23-recipe corpus, where vector retrieval
   beats keyword (MRR 0.958 against 0.865) and, against the plan's

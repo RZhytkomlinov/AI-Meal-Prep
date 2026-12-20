@@ -65,9 +65,15 @@ locals {
   base      = "${var.project}-${var.environment}-${var.name_suffix}"
   base_flat = "${var.project}${var.environment}${var.name_suffix}"
 
-  search_endpoint = coalesce(
-    var.search_endpoint,
-    try(one(data.terraform_remote_state.search[*].outputs).search_endpoint, ""),
+  # Not `coalesce`: it raises an error when every argument is empty rather than
+  # returning "", and "" is the normal outcome here - a destroyed search layer
+  # leaves a state blob with no outputs, and `read_search_state = false` leaves
+  # no data source to read. Both are supposed to deploy an API that starts
+  # without retrieval, not to fail the plan.
+  search_endpoint = (
+    var.search_endpoint != ""
+    ? var.search_endpoint
+    : try(one(data.terraform_remote_state.search[*].outputs).search_endpoint, "")
   )
 
   image = "${azurerm_container_registry.main.login_server}/${var.image_repository}:${var.image_tag}"
