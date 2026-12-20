@@ -249,7 +249,12 @@ Insights. What is left of it is the deployment itself - Container Apps,
 Static Web Apps, the deploy job - plus per-user rate limiting. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
-prompts. `docs/implementation-plan.md` has the per-phase detail.
+prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
+through Document Intelligence `prebuilt-read`, called from the worker, with
+born-digital PDFs never reaching it - which pushed resume polish to Phase 6.
+`docs/implementation-plan.md` has the per-phase detail, including why
+`prebuilt-read` beats both gpt-4o vision and Tesseract here and what F0's
+two-page cap means for the code.
 
 ### The one thing to know first
 
