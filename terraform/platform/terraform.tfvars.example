@@ -22,3 +22,14 @@ developer_ip_address   = ""
 
 sql_admin_login     = "you@example.com"
 sql_admin_object_id = "00000000-0000-0000-0000-000000000000"
+
+# The repository allowed to authenticate as the deploy identity, "owner/name".
+# This is the whole security boundary of the federated credential: any workflow
+# on this repository's main branch can assume the identity, and nothing else
+# can. Required - there is no default to typo past.
+github_repository = "owner/name"
+
+# Whether the deploy identity may assign roles inside the resource group. True
+# lets the app layer create its own AcrPull assignment; false is tighter and
+# needs manage_acr_pull = false there plus that assignment made by hand.
+# deploy_can_assign_roles = true

@@ -118,3 +118,23 @@ output "chat_deployment_name" {
 output "embedding_deployment_name" {
   value = azurerm_cognitive_deployment.embedding.name
 }
+
+# --- The deploy pipeline's identity -----------------------------------------
+#
+# Identifiers, not credentials: with OIDC there is no secret to store, so
+# these are GitHub *variables* rather than secrets. Nothing here is sensitive -
+# a client id names an identity, it does not authenticate as one.
+output "deploy_client_id" {
+  description = "AZURE_CLIENT_ID for the deploy workflow."
+  value       = azurerm_user_assigned_identity.deploy.client_id
+}
+
+output "deploy_tenant_id" {
+  description = "AZURE_TENANT_ID for the deploy workflow."
+  value       = azurerm_user_assigned_identity.deploy.tenant_id
+}
+
+output "deploy_subscription_id" {
+  description = "AZURE_SUBSCRIPTION_ID for the deploy workflow."
+  value       = data.azurerm_client_config.current.subscription_id
+}

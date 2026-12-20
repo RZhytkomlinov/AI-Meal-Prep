@@ -468,3 +468,91 @@ resource "azurerm_cosmosdb_sql_role_assignment" "app_data_contributor" {
   role_definition_id  = "${azurerm_cosmosdb_account.main.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002"
   scope               = azurerm_cosmosdb_account.main.id
 }
+
+# Only for the subscription id, which the deploy workflow needs and which no
+# resource here exposes directly.
+data "azurerm_client_config" "current" {}
+
+# --- The deploy pipeline's identity -----------------------------------------
+#
+# GitHub Actions authenticates as this identity through OIDC: the workflow
+# asks GitHub for a short-lived token, Azure trusts it because of the
+# federated credential below, and nothing long-lived is stored anywhere. That
+# is the whole point - there is no client secret to put in a GitHub secret, to
+# rotate, or to leak. The three values the workflow needs (client, tenant and
+# subscription id) are identifiers, not credentials, and are published as
+# outputs for `gh variable set`.
+#
+# A user-assigned managed identity rather than an app registration, which is
+# the part worth knowing: a federated credential can hang off either, but only
+# the managed identity is an ARM resource. An app registration lives in Graph,
+# which this configuration deliberately holds no permissions for - the same
+# reason the UI's redirect URI has to be registered by hand. So the app
+# registration route would mean creating the identity outside Terraform and
+# importing it, while this is just a resource.
+resource "azurerm_user_assigned_identity" "deploy" {
+  name                = "id-deploy-${local.base}"
+  resource_group_name = local.rg_name
+  location            = var.location
+  tags                = local.tags
+}
+
+# One credential per subject, because GitHub's subject is not a pattern.
+# `ref:refs/heads/main` covers a workflow_dispatch run on main, which is where
+# the deploy workflow is pinned; `environment:production` covers the same
+# workflow once it declares `environment: production`, which is what adds a
+# required-reviewer gate in front of an apply. Both exist so the gate can be
+# switched on without a Terraform change - an identity may hold 20.
+resource "azurerm_federated_identity_credential" "deploy_main" {
+  name                = "github-main"
+  resource_group_name = local.rg_name
+  parent_id           = azurerm_user_assigned_identity.deploy.id
+  audience            = ["api://AzureADTokenExchange"]
+  issuer              = "https://token.actions.githubusercontent.com"
+  subject             = "repo:${var.github_repository}:ref:refs/heads/main"
+}
+
+resource "azurerm_federated_identity_credential" "deploy_environment" {
+  name                = "github-environment-production"
+  resource_group_name = local.rg_name
+  parent_id           = azurerm_user_assigned_identity.deploy.id
+  audience            = ["api://AzureADTokenExchange"]
+  issuer              = "https://token.actions.githubusercontent.com"
+  subject             = "repo:${var.github_repository}:environment:production"
+}
+
+# Contributor over the one resource group, because the app layer creates the
+# registry, the Container Apps environment, five apps and the Static Web App.
+# Not subscription scope: a deploy pipeline has no business outside the group
+# it deploys into.
+resource "azurerm_role_assignment" "deploy_contributor" {
+  scope                = azurerm_resource_group.main.id
+  role_definition_name = "Contributor"
+  principal_id         = azurerm_user_assigned_identity.deploy.principal_id
+}
+
+# The state lives in blobs and the backend is keyless, so Contributor is not
+# enough on its own - control-plane rights over a storage account do not carry
+# data-plane rights over its contents. This is the same distinction that makes
+# a subscription Owner get 403 on a blob.
+resource "azurerm_role_assignment" "deploy_state" {
+  scope                = azurerm_storage_account.main.id
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = azurerm_user_assigned_identity.deploy.principal_id
+}
+
+# The app layer assigns AcrPull to the apps' identity, and assigning a role is
+# itself a privileged act that Contributor does not cover. Scoped to the
+# resource group, and narrower than User Access Administrator, which also
+# grants reading and writing everything else about access.
+#
+# This is the one grant to think about before applying: an identity that can
+# assign roles in a group can grant itself more inside that group. The
+# alternative is `manage_acr_pull = false` in the app layer and that single
+# assignment made by hand - set deploy_can_assign_roles = false for it.
+resource "azurerm_role_assignment" "deploy_rbac" {
+  count                = var.deploy_can_assign_roles ? 1 : 0
+  scope                = azurerm_resource_group.main.id
+  role_definition_name = "Role Based Access Control Administrator"
+  principal_id         = azurerm_user_assigned_identity.deploy.principal_id
+}

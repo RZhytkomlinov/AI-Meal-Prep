@@ -1,0 +1,162 @@
+# Stand the application up in Azure, or tear it down again.
+#
+# workflow_dispatch only, deliberately. Nothing is meant to stay deployed -
+# the evidence this project offers is the repository, a green run here and a
+# recorded demo, not a live URL - so a push-triggered deploy into a
+# torn-down environment would only ever sit red.
+#
+# Authentication is OIDC against a user-assigned managed identity with a
+# federated credential for this repository, created by `terraform/platform`.
+# There is no Azure credential stored here: `vars.AZURE_*` are identifiers,
+# and the only real secret is the MCP servers' shared token.
+#
+# This workflow applies the APP layer only. The platform layer holds this
+# workflow's own identity, so it cannot be applied from here on a fresh
+# subscription - that one apply is a human's, once, and after it this
+# workflow owns everything else.
+
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [plan, apply, destroy]
+        default: plan
+      confirm_destroy:
+        description: Type the environment name to allow a destroy
+        type: string
+        default: ""
+
+concurrency:
+  # Never two applies against one state file; the blob lease would refuse the
+  # second anyway, but failing here is clearer than failing on a lock.
+  group: deploy-app
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write # the OIDC token; without it azure/login has nothing to send
+
+env:
+  TF_IN_AUTOMATION: "1"
+
+  # `azure/login` authenticates the az CLI, which is what `az acr login`
+  # needs - but the azurerm provider and the blob backend each do their own
+  # authentication and read these, not the CLI's session. Without them the
+  # init fails on the backend before any resource is touched.
+  ARM_USE_OIDC: "true"
+  ARM_USE_AZUREAD: "true" # keyless backend, matching use_azuread_auth
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+jobs:
+  deploy:
+    name: ${{ inputs.action }}
+    runs-on: ubuntu-latest
+    # Uncomment to require a reviewer before anything is applied. The platform
+    # layer already holds the matching federated credential
+    # (subject repo:<owner>/<name>:environment:production), so this needs no
+    # Terraform change - but note the subject CHANGES when an environment is
+    # declared, so it is one or the other, never both at once.
+    # environment: production
+    defaults:
+      run:
+        working-directory: terraform/app
+    steps:
+      - name: Refuse an unconfirmed destroy
+        if: inputs.action == 'destroy' && inputs.confirm_destroy != 'dev'
+        run: |
+          echo "::error::A destroy needs confirm_destroy set to the environment name."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+
+      - name: Init
+        run: |
+          terraform init -input=false \
+            -backend-config="resource_group_name=${{ vars.TF_STATE_RESOURCE_GROUP }}" \
+            -backend-config="storage_account_name=${{ vars.TF_STATE_STORAGE_ACCOUNT }}"
+
+      # Written once and reused, because every Terraform call needs the same
+      # five required variables and silently differing values between the plan
+      # and the apply is how a pipeline applies something nobody planned.
+      - name: Collect the variables
+        run: |
+          cat > ci.auto.tfvars <<EOF
+          subscription_id            = "${{ vars.AZURE_SUBSCRIPTION_ID }}"
+          name_suffix                = "${{ vars.NAME_SUFFIX }}"
+          state_resource_group_name  = "${{ vars.TF_STATE_RESOURCE_GROUP }}"
+          state_storage_account_name = "${{ vars.TF_STATE_STORAGE_ACCOUNT }}"
+          mcp_internal_token         = "${{ secrets.MCP_INTERNAL_TOKEN }}"
+          entra_tenant_id            = "${{ vars.ENTRA_TENANT_ID }}"
+          entra_client_id            = "${{ vars.ENTRA_CLIENT_ID }}"
+          image_tag                  = "${{ github.sha }}"
+          EOF
+          echo "::add-mask::${{ secrets.MCP_INTERNAL_TOKEN }}"
+
+      - name: Plan
+        if: inputs.action == 'plan'
+        run: terraform plan -input=false -no-color
+
+      # The registry has to exist before an image can be pushed to it, and the
+      # container apps cannot be created until the image is there - so a first
+      # apply is necessarily two-phase. On every later run this is a no-op,
+      # which is cheaper than branching on whether it is the first.
+      - name: Create the registry
+        if: inputs.action == 'apply'
+        run: |
+          terraform apply -input=false -auto-approve -no-color \
+            -target=azurerm_container_registry.main
+
+      - name: Build and push the image
+        if: inputs.action == 'apply'
+        run: |
+          registry="$(terraform output -raw registry_login_server)"
+          az acr login --name "${registry%%.*}"
+          docker build -t "$registry/mealplanner:${{ github.sha }}" \
+                       -t "$registry/mealplanner:latest" \
+                       "$GITHUB_WORKSPACE/api"
+          docker push "$registry/mealplanner:${{ github.sha }}"
+          docker push "$registry/mealplanner:latest"
+
+      - name: Apply
+        if: inputs.action == 'apply'
+        run: terraform apply -input=false -auto-approve -no-color
+
+      - name: Destroy
+        if: inputs.action == 'destroy'
+        run: terraform destroy -input=false -auto-approve -no-color
+
+      - name: Where it landed
+        if: inputs.action == 'apply'
+        run: |
+          {
+            echo "### Deployed"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| API | $(terraform output -raw api_url) |"
+            echo "| UI | $(terraform output -raw ui_url) |"
+            echo "| Image | \`${{ github.sha }}\` |"
+            echo
+            echo "The UI still needs building with these values:"
+            echo
+            echo '```'
+            terraform output -raw ui_env_fragment
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -306,11 +306,13 @@ applied, CI runs lint, types and tests on every push and pull request, and
 logs are structured JSON correlated by request id and exported to Application
 Insights. What is left of it is the deployment itself - Container Apps,
 Static Web Apps, the deploy job - plus per-user rate limiting. The `app/`
-layer itself is written and validates; what is left of the deployment is
-applying it and the deploy workflow. All three layers now keep their state in
-Blob Storage, which is what the deploy job was blocked on: a workflow cannot
-read a state file on somebody's laptop. What it is blocked on now is only
-access - a federated credential and two roles, neither of which exists yet. Phase 3 has barely
+layer itself is written and validates, and the deploy workflow is now written
+too. All three layers keep their state in Blob Storage, which is what the
+deploy job was blocked on: a workflow cannot read a state file on somebody's
+laptop. Access is written as well - a user-assigned identity with two
+federated credentials and three role assignments, in `platform/`. **So the
+only thing left is one apply**, and it has to be a human's: see the
+bootstrap note below. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
 prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
@@ -424,6 +426,32 @@ has not changed.
   the tell. Fix for the session, as administrator:
   `netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4` (restore with
   `35 4`).
+- **The deploy pipeline authenticates with OIDC, and its first apply cannot
+  be its own.** `platform/` creates `id-deploy-*`, a user-assigned managed
+  identity, with federated credentials for `ref:refs/heads/main` and for
+  `environment:production` - a managed identity rather than an app
+  registration because a federated credential can hang off either, but only
+  the managed identity is an ARM resource, and Graph is exactly what this
+  configuration has no permissions for. Nothing long-lived is stored: the
+  three `AZURE_*` values are GitHub **variables**, not secrets, because a
+  client id names an identity rather than authenticating as one. The single
+  real secret is `MCP_INTERNAL_TOKEN`. Its roles are `Contributor` on the
+  resource group, `Storage Blob Data Contributor` on the state account
+  (control-plane rights over an account are not data-plane rights over its
+  blobs - the same distinction that 403s a subscription Owner on a blob) and,
+  behind `deploy_can_assign_roles`, `Role Based Access Control Administrator`
+  so the app layer can create its own AcrPull assignment. That last one is the
+  grant to weigh: an identity that can assign roles in a group can enlarge
+  itself within it. **The chicken-and-egg is that this identity lives in the
+  layer it would have to apply**, so `platform/` is applied once by a person -
+  and `app/` cannot even *plan* before that, because nine of the seventeen
+  platform outputs it reads do not exist in the applied state yet, and reading
+  a missing output is a hard error rather than a null. After that one apply,
+  the workflow owns `app/`, including its first apply. A first apply is
+  necessarily two-phase - the registry must exist before an image can be
+  pushed, and the apps cannot be created until the image is there - so the
+  workflow applies `-target=azurerm_container_registry.main`, pushes, then
+  applies the rest; on later runs the targeted step is a no-op.
 - **The Terraform state is in Azure Blob Storage**, as `platform.tfstate`,
   `search.tfstate` and `app.tfstate` in the `tfstate` container on
   `aib2bdevsaas1`, migrated 2026-12-20. Every `init` needs

@@ -166,18 +166,31 @@ stands; `CLAUDE.md` carries the operational detail.
   environment, five apps from one image and the UI's Static Web App, and it
   validates. The API is external and scales to zero, the three MCP servers are
   internal-only because their token is a shared secret, and the worker holds
-  one replica. Still to do: the first apply, which needs the IPv6 workaround
-  in `CLAUDE.md`, and the deploy workflow.
+  one replica. Still to do: the first apply of `platform/`, which needs the
+  IPv6 workaround in `CLAUDE.md`. The app layer's own first apply is the
+  deploy workflow's, which is the better evidence anyway.
 - GitHub Actions. **Half done:** `.github/workflows/ci.yml` runs lint, types
   and tests on every push to `main` and every pull request, in three parallel
-  jobs, with no Azure and no secrets. Still to add: build, the eval gate and
-  deploy, with an OIDC federated credential so nothing is stored. Deploy goes
-  on `workflow_dispatch`, not on push - nothing is meant to stay deployed, so
-  a push-triggered deploy would sit red against a torn-down environment. The
-  state question is answered; what is left is a federated credential on an app
-  registration and two roles for it, plus a decision on whether CI may create
-  role assignments at all - `app/main.tf` has a `manage_acr_pull` switch so it
-  need not.
+  jobs, with no Azure and no secrets. `.github/workflows/deploy.yml` is now
+  written: `workflow_dispatch` with a plan/apply/destroy choice, not on push -
+  nothing is meant to stay deployed, so a push-triggered deploy would sit red
+  against a torn-down environment. It authenticates by OIDC against the
+  user-assigned identity `platform/` creates, so nothing long-lived is stored;
+  the three `AZURE_*` values are variables rather than secrets, and
+  `MCP_INTERNAL_TOKEN` is the only real secret. The role question is answered
+  by making it a choice: `deploy_can_assign_roles` grants `Role Based Access
+  Control Administrator` on the resource group so the app layer can create its
+  own AcrPull assignment, and setting it false pairs with `manage_acr_pull =
+  false` and that one assignment made by hand.
+
+  The ordering is the part that was not obvious. The deploy identity lives in
+  the layer it would have to apply, and `app/` cannot plan at all until
+  `platform/` is applied - nine of the seventeen platform outputs it reads are
+  absent from the applied state, and a missing output is a hard error, not a
+  null. So `platform/` is applied once by a person, and everything after it is
+  the pipeline's. Still to add: build as a push-triggered job, and the eval
+  gate, which belongs on a schedule because the `search/` layer bills by the
+  hour on the tier the semantic ranker needs.
 - Per-user rate limiting (not started; it has to key on the Entra `oid`, not
   the IP). ~~Structured JSON logs~~ **done**: `observability/logger.py` emits one
   JSON object per line off a laptop, every line carries a request id from a
