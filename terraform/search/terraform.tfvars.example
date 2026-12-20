@@ -14,3 +14,9 @@ search_sku = "free"
 # Only on a paid tier. With search_sku = "basic", set this to "free" and set
 # SEARCH_USE_SEMANTIC_RANKER=true in api/.env to exercise the reranking path.
 semantic_search_sku = null
+
+# Where the platform layer's state lives, so this layer can read it. The same
+# two values go in ../backend.hcl for the backend itself; a data source can
+# interpolate, a backend block cannot, so they are written twice.
+state_resource_group_name  = "rg-example"
+state_storage_account_name = "mealplandevab12cd"

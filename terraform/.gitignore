@@ -19,3 +19,6 @@ crash.*.log
 # provider marks sensitive, so it must never be committed.
 tfplan
 *.tfplan
+
+# Backend configuration names the state account, which carries name_suffix.
+backend.hcl

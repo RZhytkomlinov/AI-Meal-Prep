@@ -8,19 +8,33 @@ terraform {
     }
   }
 
-  # Local state on purpose, for now. A remote backend wants a storage account
-  # to live in, and that account is created by this very layer, so a remote
-  # backend here is a chicken-and-egg problem on a fresh subscription. This
-  # layer creates a `tfstate` container (see main.tf); once it exists, add:
+  # Remote state, in the `tfstate` container this layer creates (main.tf).
   #
-  #   backend "azurerm" {
-  #     resource_group_name  = "<rg>"
-  #     storage_account_name = "<storage account>"
-  #     container_name       = "tfstate"
-  #     key                  = "platform.tfstate"
-  #   }
+  # The chicken-and-egg this replaces was real but one-time: the account that
+  # holds the state is created by this very layer, so a fresh subscription
+  # starts local and migrates once the account exists. It does now.
   #
-  # and run `terraform init -migrate-state`.
+  # `resource_group_name` and `storage_account_name` are deliberately absent.
+  # Both carry `name_suffix`, which is a per-deployment variable everywhere
+  # else in this repo, and a backend block cannot interpolate - so they come
+  # from `-backend-config=../backend.hcl` instead. See backend.hcl.example.
+  #
+  # Keyless, like everything else here: `use_azuread_auth` authenticates the
+  # backend with the signed-in principal against `Storage Blob Data
+  # Contributor`, which this layer already assigns to `developer_principal_id`.
+  # Without it the backend fetches an account key over ARM and writes state
+  # with it.
+  #
+  # One caveat worth knowing before you ever run it: `terraform destroy` on
+  # this layer would delete the account its own state lives in, and lose the
+  # state mid-destroy. This layer is not meant to be destroyed - three of its
+  # resources are adopted and one of them is a free-tier offer that cannot be
+  # recreated - but if you must, pull the state local first.
+  backend "azurerm" {
+    container_name   = "tfstate"
+    key              = "platform.tfstate"
+    use_azuread_auth = true
+  }
 }
 
 provider "azurerm" {

@@ -8,9 +8,19 @@ terraform {
     }
   }
 
-  # Local state, and here it is the right choice rather than a compromise:
-  # this layer is destroyed and re-applied routinely, so its state is
-  # short-lived by design. Nothing else reads it.
+  # Remote state, in the platform layer's `tfstate` container. This layer is
+  # destroyed and re-applied routinely, so its state is short-lived by design
+  # and local state was defensible for a while - but a blob is just as
+  # disposable, the app layer reads this state, and two layers on a remote
+  # backend plus one local is a configuration nobody can keep straight.
+  #
+  # `resource_group_name` and `storage_account_name` come from
+  # `-backend-config=../backend.hcl`; see backend.hcl.example.
+  backend "azurerm" {
+    container_name   = "tfstate"
+    key              = "search.tfstate"
+    use_azuread_auth = true
+  }
 }
 
 provider "azurerm" {

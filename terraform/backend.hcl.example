@@ -1,0 +1,18 @@
+# Partial backend configuration, shared by all three layers:
+#
+#   terraform -chdir=terraform/platform init -backend-config=../backend.hcl
+#   terraform -chdir=terraform/search   init -backend-config=../backend.hcl
+#   terraform -chdir=terraform/app      init -backend-config=../backend.hcl
+#
+# Copy to backend.hcl (gitignored) and fill in. Both values carry name_suffix,
+# which is why they are not in versions.tf: a backend block cannot
+# interpolate, and the rest of this repo treats suffixed names as a
+# per-deployment variable. The container and the per-layer key ARE in
+# versions.tf, because those identify the layer rather than the deployment.
+#
+# Neither value is a secret - they name a resource, they do not authenticate
+# to it - so the deploy workflow passes them as plain `vars`, not secrets.
+# Authentication is keyless: `use_azuread_auth = true` in each versions.tf.
+
+resource_group_name  = "rg-example"
+storage_account_name = "mealplandevab12cd"

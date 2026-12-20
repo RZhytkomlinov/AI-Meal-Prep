@@ -1,0 +1,44 @@
+# Copy to terraform.tfvars and fill in; that file is gitignored.
+#
+# name_suffix MUST match the other two layers. It is what makes the registry
+# name globally unique, and a different value here points the apps at a
+# registry that holds no images.
+
+subscription_id = "00000000-0000-0000-0000-000000000000"
+name_suffix     = "saas1"
+
+# openssl rand -hex 24
+mcp_internal_token = ""
+
+# The app registration the UI signs in against and the API validates tokens
+# for. Not managed by Terraform: creating app registrations needs Graph
+# permissions this setup deliberately does not grant itself.
+entra_tenant_id = ""
+entra_client_id = ""
+
+# Leave blank to derive api://<entra_client_id>/access_as_user. Set it only if
+# the scope you exposed on the app registration is named differently.
+# entra_api_scope = ""
+
+# 0 scales the API to zero between requests: free, and slow on the first one.
+# Set it to 1 while recording a demo so that request is not a cold start.
+# api_min_replicas = 0
+
+# Only needed if the search layer has been destroyed while this one is up.
+# search_endpoint = ""
+
+# Where the platform and search layers' state lives, so this layer can read
+# them. The same two values go in ../backend.hcl for the backend itself; a
+# data source can interpolate, a backend block cannot, so they are written
+# twice.
+state_resource_group_name  = "rg-example"
+state_storage_account_name = "mealplandevab12cd"
+
+# Set to false only if the search layer has NEVER been applied, so its state
+# blob does not exist yet. A destroyed search layer leaves an empty one, which
+# resolves to no endpoint on its own.
+# read_search_state = true
+
+# Set to false if whoever applies this layer should not be able to create role
+# assignments; grant AcrPull by hand instead. See the comment on the resource.
+# manage_acr_pull = true

@@ -4,7 +4,7 @@ A meal-planning API where an LLM agent builds a week of meals around a user's
 dietary constraints, grounded in their own uploaded recipes, and asks for
 confirmation before committing a grocery list.
 
-Python 3.11 · FastAPI · LangGraph · Azure AI Search · Azure AI Foundry · Azure SQL · Cosmos DB · Blob Storage · MCP
+Python 3.12 · FastAPI · LangGraph · Azure AI Search · Azure AI Foundry · Azure SQL · Cosmos DB · Blob Storage · MCP
 
 > **Status: Phases 0-2 of 5 complete.** Foundation, retrieval and agent
 > correctness are in place. See
@@ -72,7 +72,7 @@ node progress and model tokens, since a full week takes several model calls.
 
 ## Running it
 
-Needs Python 3.11+, [uv](https://docs.astral.sh/uv/), and the Microsoft ODBC
+Needs Python 3.12, [uv](https://docs.astral.sh/uv/), and the Microsoft ODBC
 Driver 18 for SQL Server.
 
 ```bash

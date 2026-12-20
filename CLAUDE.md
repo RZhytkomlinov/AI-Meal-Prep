@@ -1,6 +1,6 @@
 # AIB2B - working notes for Claude
 
-AI meal-planning API. Python 3.11+, FastAPI, LangGraph, Azure. Portfolio
+AI meal-planning API. Python 3.12, FastAPI, LangGraph, Azure. Portfolio
 project aimed at junior/mid AI-engineer roles, so the code is meant to read
 like production work, not a tutorial.
 
@@ -26,7 +26,7 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   alembic/            migrations
   tests/              pytest; no Azure needed
 simple_ui/            Vite + React + MSAL sign-in
-terraform/            platform/ and search/ layers; see its README
+terraform/            platform/, search/ and app/ layers; see its README
 docs/                 architecture notes, Azure inventory, ADRs
 ```
 
@@ -60,6 +60,19 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## Conventions
 
+- **Squash merges only.** Every pull request lands as one commit on `main`,
+  titled `<subject> (#N)` - `gh pr merge <N> --squash --delete-branch`. Never
+  a merge commit, never a rebase merge. `main` is then a readable list of
+  changes rather than a graph, and each entry reverts cleanly on its own.
+  Write the squash message yourself when the branch has several commits: the
+  default concatenates them and reads badly.
+  Two consequences to keep in mind. A squash gives the commit a **new SHA**, so
+  a branch stacked on another's branch will try to replay commits `main`
+  already contains - rebase it with
+  `git rebase --onto origin/main <old-base> <branch>`, not plain
+  `git rebase origin/main`, which conflicted across eight files once. And a
+  local `main` that holds the pre-squash commits cannot fast-forward; reset it
+  to `origin/main` rather than pulling.
 - **The notes are part of the change.** Every pull request updates `CLAUDE.md`
   and `docs/implementation-plan.md` in the same commits as the code, not
   afterwards: a phase that moved, a count that changed, a decision that was
@@ -71,6 +84,37 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   wonder whether it was forgotten.
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
+- **One Python version, everywhere.** `api/.python-version` pins 3.12 and
+  `api/Dockerfile` builds `python:3.12-slim-bookworm`, so CI tests the
+  interpreter the container runs. They disagreed until 2026-12-20 - the file
+  said 3.11 - which meant all three CI jobs validated a Python the deployment
+  never used, and `filterwarnings = ["error::DeprecationWarning"]` makes this
+  project unusually sensitive to that. `pyproject.toml` still declares
+  `requires-python = ">=3.11"`: lowering it to 3.12 means relocking, so the
+  floor is a compatibility claim that nothing exercises. Treat 3.12 as the
+  supported version.
+- **The UI's env is `ui_env_fragment`, and the two sides must be compared.**
+  Everything `simple_ui/src` reads via `import.meta.env` has to appear in
+  `terraform/app/outputs.tf`, and nothing else should. It emitted
+  `VITE_API_BASE_URL`, which nothing read, while omitting `VITE_API_SCOPE` and
+  `VITE_AZURE_REDIRECT_URI`, which the UI requires - and `App.jsx` hardcoded
+  `http://localhost:8000/auth` regardless, so a deployed UI called the
+  visitor's own machine and the browser blocked it as mixed content. Check it
+  with `grep -ro 'import.meta.env.[A-Z_]*' simple_ui/src` against the output
+  whenever either side changes. `VITE_AZURE_REDIRECT_URI` must also be
+  registered as a SPA redirect URI by hand; Terraform holds no Graph
+  permissions, and an unregistered one fails with AADSTS50011.
+- **A list-typed setting must arrive as JSON.** `cors_origins` is the only
+  one, and pydantic-settings parses any complex type out of the environment as
+  JSON - so `CORS_ORIGINS=https://ui.example.net` is not a one-element list, it
+  is a `SettingsError`, raised while `Settings` is being built. `main.py` does
+  that at process entry, so the process dies rather than falling back to the
+  default. Terraform therefore emits `jsonencode([...])`, compose and `.env`
+  must write `["https://..."]`, and
+  `test_cors_origins_from_the_environment_must_be_json` is the regression
+  test. The app layer shipped a bare URL for two commits and would have
+  crashlooped on the first deploy; nothing caught it because the only CORS test
+  exercised the default.
 - **One settings object.** `config/settings.py` composes per-service groups.
   Read it through the `get_app_settings` dependency (or take a `Settings`
   argument) - `get_settings()` is called only at process entry points
@@ -100,6 +144,13 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   strings. Settings treat every key as optional; `uses_key` picks the path.
 - **Routers stay thin.** Validation and HTTP concerns only; logic goes in
   `services/`.
+- **FastMCP binds `127.0.0.1:8000` unless told otherwise.** It reads
+  `FASTMCP_HOST` and `FASTMCP_PORT` from the environment, and the servers are
+  built with `FastMCP(name, stateless_http=True)`, which passes neither. In a
+  container that means the published port reaches a server listening on the
+  container's own loopback, with nothing in the logs to say so -
+  `docker-compose.yml` had mapped 8001-8003 to a server on 8000 since Phase 0.
+  Both compose and `terraform/app/` now set the two explicitly.
 - **Identity is never a model-supplied argument.** An MCP tool must not take
   `user_id` from the LLM - it travels in a transport header. A model that can
   name a user id can read another user's data.
@@ -147,14 +198,15 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   (West Europe) and the whole stack costs **nothing**. Regenerate `api/.env`
   with `terraform -chdir=terraform/<layer> output -raw env_file_fragment`;
   never hand-edit the endpoints.
-- **Two Terraform layers, each named for its contents.**
+- **Three Terraform layers, each named for its contents.**
   `terraform/platform/` holds Blob, Cosmos, Azure SQL, the Azure OpenAI
   account and its deployments, Log Analytics, App Insights and every
   data-plane role assignment. `terraform/search/` holds Azure AI Search
   alone, because it is the only resource that *can* bill by the hour. A layer
   is a state file, and a state file is the unit you can destroy without
-  `-target` going near the SQL database. The deployment itself gets a third
-  layer, `app/`, when Phase 4 arrives. On `search_sku = "free"` that layer costs nothing, so it is applied
+  `-target` going near the SQL database. The deployment is the third layer,
+  `app/`. All three keep their state in the same blob container, under one key
+  each - a shared container is not a shared state file. On `search_sku = "free"` that layer costs nothing, so it is applied
   once and left up - the apply-before/destroy-after cycle only earns its keep
   on `basic`, which is what the semantic ranker requires.
 - **Everything sits on a free allowance, and two of them are fragile.**
@@ -178,9 +230,16 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   a suffix, but the search layer's state is discarded on every teardown, so
   a `random_string` would come back different and change `SEARCH_ENDPOINT`.
   The same value must appear in both layers' tfvars.
-- **Search needs two roles, not one.** `Search Index Data Contributor` writes
-  documents but cannot create an index, so `rags.index_schema` 403s with it
-  alone. `Search Service Contributor` covers index management.
+- **Search needs two roles, not one - but only for a person.**
+  `Search Index Data Contributor` writes documents but cannot create an index,
+  so `rags.index_schema` 403s with it alone; `Search Service Contributor`
+  covers index management. `developer_principal_id` gets both, because it runs
+  that CLI. **The apps' managed identity gets only the first**, deliberately:
+  the API queries and the worker writes documents, neither creates an index,
+  and the index filter is what scopes a query to one user and enforces the
+  allergen taxonomy - so index management is the last right to hand an
+  internet-facing container. If you ever rebuild the index from inside the
+  deployed image it will 403, and that is the trade.
 - A teardown destroys the index and its documents. Rebuild with
   `python -m rags.index_schema` then `--ingest`; `.env` does not change.
 
@@ -246,7 +305,12 @@ Phase 4 is about two thirds done: both Terraform layers are written and
 applied, CI runs lint, types and tests on every push and pull request, and
 logs are structured JSON correlated by request id and exported to Application
 Insights. What is left of it is the deployment itself - Container Apps,
-Static Web Apps, the deploy job - plus per-user rate limiting. Phase 3 has barely
+Static Web Apps, the deploy job - plus per-user rate limiting. The `app/`
+layer itself is written and validates; what is left of the deployment is
+applying it and the deploy workflow. All three layers now keep their state in
+Blob Storage, which is what the deploy job was blocked on: a workflow cannot
+read a state file on somebody's laptop. What it is blocked on now is only
+access - a federated credential and two roles, neither of which exists yet. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
 prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
@@ -258,7 +322,7 @@ two-page cap means for the code.
 
 ### The one thing to know first
 
-**The suite now runs: 370 passed, `ruff check` and `ruff format` clean.** Up
+**The suite now runs: 374 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
@@ -298,6 +362,16 @@ has not changed.
    `/partition_key`, unlike the other containers. Terraform does not create its `agent_memory`
    container (partition key `/prefix`), and nothing calls `remember()` yet.
    Check the `Graph persistence: ...` line at startup.
+   **The live container does not match the config**: it was created with
+   `/user_id`, so `terraform plan` on `platform/` wants to replace it, and a
+   partition key cannot be changed in place. Replacing it is the right call -
+   the code expects `/partition_key` and the container holds nothing yet,
+   because none of this has run - but it is a destroy, so know it is coming.
+   `terraform plan -refresh=false` on `platform/` currently reads
+   **6 to add, 9 to change, 1 to destroy**: that replacement, the five
+   data-plane role assignments the app layer needs, App Insights losing local
+   auth, blob versioning, and the `layer = persistent -> platform` tags left
+   over from the rename. All of it is written and none of it is applied.
 2. ~~`rags/index_schema.py`~~ - **resolved 2026-12-16.** The 12.x spelling
    (upper-case `SearchFieldDataType` members, `retrievable` rather than
    `hidden`) is correct; most documentation online still shows the 11.x
@@ -350,20 +424,40 @@ has not changed.
   the tell. Fix for the session, as administrator:
   `netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4` (restore with
   `35 4`).
-- **The Terraform state lives in the main checkout**, as
-  `terraform/platform/terraform.tfstate` and `terraform/search/terraform.tfstate`
-  with the real `terraform.tfvars` beside each. It is local, gitignored and
-  the only copy there is - losing it means re-importing three adopted
-  resources by hand. `search/main.tf` reads the platform layer's state through
-  a relative path, so the two folders have to stay siblings. It lived in a
-  disposable git worktree until 2026-12-19; do not leave it in one again. The
-  backend block in `platform/versions.tf` is ready to uncomment when a remote
-  backend is worth it, and the `tfstate` container already exists.
+- **The Terraform state is in Azure Blob Storage**, as `platform.tfstate`,
+  `search.tfstate` and `app.tfstate` in the `tfstate` container on
+  `aib2bdevsaas1`, migrated 2026-12-20. Every `init` needs
+  `-backend-config=../backend.hcl` (copy `terraform/backend.hcl.example`,
+  gitignored): `container_name` and `key` are in each `versions.tf` because
+  they identify the layer, while the resource group and account names are not,
+  because they carry `name_suffix` and a backend block cannot interpolate.
+  Authentication is keyless through `use_azuread_auth`, against the
+  `Storage Blob Data Contributor` the platform layer already assigns to
+  `developer_principal_id`. Blob versioning is on, because soft delete covers
+  a deleted blob and the failure that matters is an overwritten one.
+  `search/main.tf` and `app/main.tf` read the platform layer's state through
+  `terraform_remote_state` against the same container - a data source *can*
+  interpolate, so those take `state_resource_group_name` and
+  `state_storage_account_name` as variables, which means the two values are
+  written twice. The layer folders no longer have to be siblings, and renaming
+  one no longer strips its state. The main checkout's old local files are kept
+  as `terraform.tfstate.pre-remote-migration`; delete them once you trust the
+  blobs. **A fresh subscription still has the chicken-and-egg** - the account
+  that holds the state is created by the layer whose state it holds - so start
+  platform with its backend block commented out and migrate once it exists.
+  **Never `terraform destroy` the platform layer**: it would delete the account
+  holding its own state, mid-destroy. Pull the state local first.
 - **`TF_PLUGIN_CACHE_DIR` is set** to `C:\Users\Acer\.terraform.d\plugin-cache`
-  and seeded with azurerm 4.81.0, so `terraform init` in a new layer needs no
-  network at all - which matters because of the IPv6 problem above, the
-  provider being 250 MB, and a third layer coming. On Windows Terraform copies
-  out of the cache rather than symlinking, so it saves downloads, not disk.
+  and seeded with azurerm 4.81.0, so `terraform init` in a new layer downloads
+  no provider - which matters because of the IPv6 problem above and the
+  provider being 250 MB. On Windows Terraform copies out of the cache rather
+  than symlinking, so it saves downloads, not disk. It is **not** set in every
+  shell, and when it is unset `init` queries `registry.terraform.io` even with
+  a matching lock file and a populated `.terraform/providers` - which on this
+  network fails about half the time. `init -plugin-dir=<cache>` skips the
+  registry outright and is the reliable form; it leaves the lock file alone.
+  The backend itself does need network now, to the storage account, but that
+  is over IPv4 and has been steady.
 - **The eval numbers are recorded** in `api/evals/results.md` and the
   README: 40 questions over the 23-recipe corpus, where vector retrieval
   beats keyword (MRR 0.958 against 0.865) and, against the plan's
@@ -385,7 +479,10 @@ has not changed.
   deploy into a torn-down environment would only ever sit red. The one thing
   this does not excuse is never running it - "it would deploy" is not
   evidence, and this repository has already been bitten once by code that was
-  only ever checked statically.
+  only ever checked statically. **`terraform/app/` is now written and
+  validates, but has never been applied**, which is exactly the state the
+  sentence above warns about. The remaining unknowns are listed in the pull
+  request that added it.
 - **What the deployment costs** (Poland Central, list, from
   `prices.azure.com/api/retail/prices` - the pricing page itself renders the
   rates as `$-`): ACR Basic $0.1666/day with 10 GB included, which is the only

@@ -3,7 +3,18 @@ import { useMsal, AuthenticatedTemplate, UnauthenticatedTemplate } from "@azure/
 import { InteractionStatus } from "@azure/msal-browser";
 import { loginRequest } from "./authConfig";
 
-const BACKEND_AUTH_URL = "http://localhost:8000/auth";
+// The API's origin, from the build-time environment. Vite inlines this, so
+// the UI must be rebuilt when the API moves - which is why
+// `terraform output -raw ui_env_fragment` writes it rather than the app
+// discovering it at runtime. The fallback is the local docker-compose API;
+// deployed, a missing value would send every call to the visitor's own
+// machine, and from an HTTPS origin the browser blocks that as mixed content
+// before it is even sent.
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"
+).replace(/\/+$/, "");
+
+const BACKEND_AUTH_URL = `${API_BASE_URL}/auth`;
 
 // MSAL (with cacheLocation: "sessionStorage") writes its cache entries
 // with a "msal." prefix. If none exist yet, there's no prior session.
