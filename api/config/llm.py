@@ -43,8 +43,8 @@ from langchain_core.language_models import BaseChatModel, LanguageModelInput
 from langchain_core.runnables import Runnable
 from pydantic import BaseModel
 
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 SchemaT = TypeVar("SchemaT", bound=BaseModel)
 

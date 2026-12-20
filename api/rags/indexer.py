@@ -28,8 +28,8 @@ from azure.search.documents.aio import SearchClient
 from azure.storage.blob import ContentSettings
 from azure.storage.blob.aio import ContainerClient
 
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 from rags.chunking import chunk_file
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor, RecipeMetadata

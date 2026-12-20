@@ -316,7 +316,14 @@ resource "azurerm_application_insights" "main" {
   location            = azurerm_resource_group.main.location
   workspace_id        = azurerm_log_analytics_workspace.main.id
   application_type    = "web"
-  tags                = local.tags
+
+  # Keyless first, here too. The instrumentation key in the connection string
+  # addresses the resource; with local auth off, ingestion additionally needs
+  # an Entra token, which `azurerm_role_assignment.metrics` below grants. The
+  # 4.x spelling `local_authentication_disabled` is deprecated and gone in
+  # azurerm 5, so this is the one that survives the upgrade.
+  local_authentication_enabled = false
+  tags                         = local.tags
 }
 
 # --- Managed identity for the API's SQL connection --------------------------

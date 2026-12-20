@@ -17,8 +17,8 @@ from pydantic import BaseModel, Field
 
 from agent.state import AsyncNode, MealPlanState
 from config.llm import ModelFactory
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 MAX_CLARIFICATIONS = 2
 

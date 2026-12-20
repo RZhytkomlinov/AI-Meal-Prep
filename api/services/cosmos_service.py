@@ -20,7 +20,7 @@ from typing import Any
 from azure.cosmos.aio import DatabaseProxy
 from azure.cosmos.exceptions import CosmosResourceNotFoundError
 
-from config.logger import logger
+from observability.logger import logger
 
 CONTAINERS = ("week_plans", "pantry", "grocery_lists", "memory", "checkpoints")
 

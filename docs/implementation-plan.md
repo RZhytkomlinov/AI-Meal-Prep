@@ -160,9 +160,13 @@ stands; `CLAUDE.md` carries the operational detail.
   on `workflow_dispatch`, not on push - nothing is meant to stay deployed, so
   a push-triggered deploy would sit red against a torn-down environment.
 - Per-user rate limiting (not started; it has to key on the Entra `oid`, not
-  the IP) and structured JSON logs (not started; `config/logger.py` is still
-  pipe-delimited text, and the request-id correlation makes this one change
-  with tracing). ~~Upload size limits~~ already shipped in Phase 1:
+  the IP). ~~Structured JSON logs~~ **done**: `observability/logger.py` emits one
+  JSON object per line off a laptop, every line carries a request id from a
+  `ContextVar`, and `observability/telemetry.py` exports logs, traces and metrics to
+  the Application Insights resource Terraform had been creating for a
+  connection string nothing read. Uvicorn's access log is included, since it
+  is most of the lines. The ingestion worker correlates on the document id
+  instead, there being no request to inherit one from. ~~Upload size limits~~ already shipped in Phase 1:
   `ingestion.max_upload_bytes`, enforced in `recipe_service.py`.
 
 ## Phase 5 - Resume polish (~3-4 days)

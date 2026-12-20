@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import uuid
 
-from config.logger import logger
 from config.settings import Settings
 from cruds.recipe_document import RecipeDocumentCRUD
 from models.recipe_document import IngestionStatus, RecipeDocument
 from models.user import User
+from observability.logger import logger
 from rags.indexer import RecipeIndexer, safe_blob_name
 from rags.ingestion_queue import IngestionMessage, QueueBackend
 from rags.parsers import SUPPORTED_EXTENSIONS, UnsupportedFileType, sniff_extension

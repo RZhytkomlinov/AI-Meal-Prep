@@ -24,8 +24,8 @@ from azure.identity.aio import DefaultAzureCredential
 from azure.search.documents.aio import SearchClient
 from azure.storage.blob.aio import BlobServiceClient, ContainerClient
 
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 
 @dataclass(slots=True)

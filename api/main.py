@@ -12,8 +12,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app_lifespan import lifespan
-from config.logger import configure_logging
 from config.settings import Settings, get_settings
+from exceptions.handlers import register_error_handlers
+from middleware import RequestMetadataMiddleware
+from observability.logger import configure_logging
+from observability.telemetry import configure_telemetry
 from routers import agent, auth, health, rag, user
 
 DESCRIPTION = """
@@ -31,6 +34,9 @@ Meal-planning API.
 def create_app(settings: Settings) -> FastAPI:
     """Build the app from explicit settings; nothing here reads the environment."""
     configure_logging(settings)
+    # After configure_logging: it creates the namespaces this attaches to. A
+    # no-op without a connection string, so tests and local runs are unaffected.
+    configure_telemetry(settings)
     app = FastAPI(
         title="AI Meal Planner API",
         description=DESCRIPTION,
@@ -45,6 +51,10 @@ def create_app(settings: Settings) -> FastAPI:
     # Reached by every dependency through ``get_app_settings``.
     app.state.settings = settings
 
+    # Outermost, so a request rejected by CORS or by auth still gets an id and
+    # still appears in the logs with one.
+    app.add_middleware(RequestMetadataMiddleware)
+
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
@@ -52,6 +62,10 @@ def create_app(settings: Settings) -> FastAPI:
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
+
+    # Error bodies carry the request id, so a user can quote the one string
+    # that finds every log line for their request.
+    register_error_handlers(app)
 
     app.include_router(health.router)
     app.include_router(auth.router)

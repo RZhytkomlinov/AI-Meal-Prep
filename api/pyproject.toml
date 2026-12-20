@@ -40,6 +40,7 @@ dependencies = [
     "sse-starlette>=2.1.0",
     "sqlalchemy>=2.0.51",
     "tenacity>=9.0.0",
+    "azure-monitor-opentelemetry>=1.6.0",
 ]
 
 [dependency-groups]

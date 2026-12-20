@@ -24,8 +24,8 @@ from __future__ import annotations
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 SERVER_NAMES = ("nutrition", "pantry", "grocery")
 

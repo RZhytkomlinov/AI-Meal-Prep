@@ -21,12 +21,13 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
 
-from config.logger import logger
 from config.settings import EntraSettings, Settings
 from dependencies.db_deps import get_app_settings, get_external
 from dependencies.service_deps import get_user_service
 from external_services import ExternalServices
 from models.user import User
+from observability.logger import logger
+from observability.request_metadata import user_id_var
 from services.user import UserService
 
 _bearer = HTTPBearer(auto_error=True)
@@ -101,6 +102,10 @@ async def get_current_user(
 ) -> User:
     """Primary auth dependency: validated token -> application user."""
     user = await user_service.get_or_create_user_from_sso(claims)
-    # Make the subject available to logging/tracing middleware.
+    # Make the subject available to logging and tracing. The context variable
+    # is what puts user_id on every log line emitted from here on, including
+    # lines from libraries; RequestMetadataMiddleware resets it when the
+    # request ends, so nothing leaks into the next one on this task.
     request.state.user_id = user.id
+    user_id_var.set(str(user.id))
     return user

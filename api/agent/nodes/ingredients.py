@@ -21,7 +21,7 @@ from typing import Any
 
 from agent.graph_schemas import AggregatedIngredient, WeekPlan, aggregate
 from agent.state import MealPlanState
-from config.logger import logger
+from observability.logger import logger
 
 # Words that carry no identity and only get in the way of matching.
 _NOISE = re.compile(

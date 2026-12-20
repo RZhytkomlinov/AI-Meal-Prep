@@ -32,8 +32,8 @@ from typing import Any, Protocol
 
 from azure.storage.queue.aio import QueueClient
 
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 
 @dataclass(slots=True, frozen=True)

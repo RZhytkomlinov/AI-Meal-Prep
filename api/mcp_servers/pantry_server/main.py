@@ -38,10 +38,11 @@ from azure.cosmos.aio import ContainerProxy
 from azure.cosmos.exceptions import CosmosResourceNotFoundError
 from mcp.server.fastmcp import Context, FastMCP
 
-from config.logger import configure_logging, get_logger
 from config.settings import Settings, get_settings
 from external_services import ExternalServices
 from mcp_servers.runtime import serve
+from observability.logger import configure_logging, get_logger
+from observability.telemetry import configure_telemetry
 
 logger = get_logger("mcp.pantry")
 
@@ -213,6 +214,7 @@ def create_server(settings: Settings, store: PantryStore) -> FastMCP:
 
 async def main(settings: Settings) -> None:
     configure_logging(settings)
+    configure_telemetry(settings)
     # Cosmos only: no Search, Blob, database, queue or graph in this process.
     external = await ExternalServices.create(settings, only={"cosmos"})
     try:

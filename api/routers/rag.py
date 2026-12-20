@@ -12,7 +12,6 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 
-from config.logger import logger
 from cruds.recipe_document import RecipeDocumentCRUD
 from dependencies.auth_deps import get_current_user
 from dependencies.recipe_deps import (
@@ -21,6 +20,7 @@ from dependencies.recipe_deps import (
     get_recipe_service,
 )
 from models.user import User
+from observability.logger import logger
 from rags.parsers import ParseError, UnsupportedFileType
 from rags.retriever import RecipeRetriever, SearchOutcome
 from schemas.recipe import (

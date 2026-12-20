@@ -37,12 +37,12 @@ from sse_starlette.sse import EventSourceResponse
 
 from agent.persistence import recall
 from agent.state import MealPlanState
-from config.logger import logger
 from dependencies.auth_deps import get_current_user
 from dependencies.db_deps import get_agent_store, get_graph
 from dependencies.recipe_deps import get_recipe_retriever
 from dependencies.service_deps import get_agent_context_repo
 from models.user import User
+from observability.logger import logger
 from rags.retriever import RecipeRetriever
 from schemas.agent import PendingReview, ResumeRequest, RunRequest, RunResponse
 from services.cosmos_service import AgentContextRepository

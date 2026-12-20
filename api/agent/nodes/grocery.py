@@ -21,8 +21,8 @@ from agent.graph_schemas import GroceryItem, GroceryList
 from agent.nodes.generate import PlanNode
 from agent.state import MealPlanState
 from agent.tools import get_mcp_tools_for_user, user_id_from
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 
 def make_build_grocery_list_node(settings: Settings) -> PlanNode:

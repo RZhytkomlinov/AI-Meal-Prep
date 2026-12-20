@@ -34,10 +34,10 @@ from typing import Any
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.models import QueryType, VectorizedQuery
 
-from config.logger import configure_logging, get_logger
 from config.settings import Settings, get_settings
 from evals.metrics import QueryScore, RunSummary, markdown_table
 from external_services import ExternalServices
+from observability.logger import configure_logging, get_logger
 from rags.embeddings import Embedder
 from rags.filters import RecipeFilters, build_filter
 from rags.indexer import RecipeIndexer
