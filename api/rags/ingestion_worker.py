@@ -13,10 +13,10 @@ import contextlib
 
 from config.clients import AzureClients
 from config.database import Database
-from config.logger import get_logger
-from config.request_metadata import UNSET, reset_request_metadata, set_request_metadata
 from config.settings import Settings
 from cruds.recipe_document import RecipeDocumentCRUD
+from observability.logger import get_logger
+from observability.request_metadata import UNSET, reset_request_metadata, set_request_metadata
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor
 from rags.indexer import EmptyDocument, RecipeIndexer

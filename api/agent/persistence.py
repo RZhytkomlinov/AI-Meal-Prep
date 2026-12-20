@@ -35,8 +35,8 @@ from langgraph.store.base import BaseStore
 from langgraph.store.memory import InMemoryStore
 
 from config.clients import AzureClients
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 CHECKPOINT_CONTAINER = "checkpoints"
 STORE_CONTAINER = "agent_memory"

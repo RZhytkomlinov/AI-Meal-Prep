@@ -30,8 +30,8 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any
 
-from config.request_metadata import UNSET, current_request_id, current_user_id
 from config.settings import Settings
+from observability.request_metadata import UNSET, current_request_id, current_user_id
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 LOG_DIR = BASE_DIR / "logs"

@@ -25,8 +25,8 @@ from typing import Any
 from azure.search.documents.aio import SearchClient
 from azure.search.documents.models import QueryType, VectorizedQuery
 
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 from rags.allergens import normalise_allergen
 from rags.embeddings import Embedder
 from rags.filters import RecipeFilters, build_filter

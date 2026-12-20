@@ -23,7 +23,7 @@ from __future__ import annotations
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
-from config.logger import logger
+from observability.logger import logger
 from rags.retriever import RecipeRetriever, SearchOutcome
 
 MAX_CONTENT_CHARS = 700

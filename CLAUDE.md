@@ -8,10 +8,14 @@ like production work, not a tutorial.
 
 ```
 api/                  FastAPI service (flat layout - api/ is the import root)
-  config/             settings, logging, SQLAlchemy engine, Azure clients
+  config/             settings, SQLAlchemy engine, Azure clients - wiring
+                      read once and handed to something, nothing runtime
+  observability/      logging, telemetry, per-request metadata
   models/ cruds/      SQLAlchemy models and data access
   services/           business logic (SQL via cruds, Cosmos via cosmos_service)
   routers/            HTTP layer only - no business logic
+  middleware/         ASGI middleware
+  exceptions/         error handlers
   dependencies/       FastAPI DI wiring
   agent/              LangGraph graph, state, nodes and tools
   rags/               index schema, parsing, chunking, extraction,
@@ -102,10 +106,19 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - **Hard constraints come from the database.** Allergies are loaded from SQL,
   never from a request body, and are enforced by deterministic code rather
   than by a prompt.
+- **`config/` is wiring; `observability/` is runtime.** Settings, the engine
+  and the Azure clients are read once and handed to something. Logging,
+  telemetry and request metadata hold a per-request value, decide the shape of
+  a line and ship both somewhere - and they only make sense together, since
+  the request id is the join key between a log line, an App Insights trace
+  and, once Phase 3 picks a tracer, a span. `logger.py` lived in `config/`
+  from Phase 0 and the move cost 47 import sites across 39 files; it is
+  cheaper now than after a tracer joins them.
 - **Logs are JSON everywhere but a laptop, and every line carries a request
-  id.** `config/logger.py` picks the formatter from `log_format` ("auto" means
-  text on `APP_ENV=local`). Three parts share one name, so that each says what
-  it does: `config/request_metadata.py` **holds** the `ContextVar`s,
+  id.** `observability/logger.py` picks the formatter from `log_format`
+  ("auto" means text on `APP_ENV=local`). Three parts share one name, so that
+  each says what it does: `observability/request_metadata.py` **holds** the
+  `ContextVar`s,
   `RequestMetadataMiddleware` **sets** them once per request, and
   `RequestMetadataFilter` **injects** them into every record - a filter rather
   than a caller's argument, so library and uvicorn lines carry them too. Add a field
@@ -378,7 +391,7 @@ has not changed.
   8 GiB per replica, far above anything the five services need, so there is no
   reason to declare a `workload_profile` block at all.
 - **App Insights now receives logs, traces and metrics**, through
-  `azure-monitor-opentelemetry` in `config/telemetry.py`, from the API, the
+  `azure-monitor-opentelemetry` in `observability/telemetry.py`, from the API, the
   worker and the two MCP servers that take settings. **Ingestion is keyless**:
   the connection string is an endpoint, not a credential - its instrumentation
   key only addresses the resource and cannot read telemetry back - so the

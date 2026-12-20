@@ -6,7 +6,7 @@ Three parts share these names, and it is worth knowing which does what:
 * **this module holds** the values, in ``ContextVar`` - per-task, so it is safe
   under concurrent requests in a way a module-level global is not;
 * ``RequestMetadataMiddleware`` **sets** them, once per HTTP request;
-* ``RequestMetadataFilter`` in ``config/logger.py`` **injects** them into every
+* ``RequestMetadataFilter`` in ``observability/logger.py`` **injects** them into every
   log record, which is the point of the whole arrangement.
 
 A log line is only useful in a log store if you can pull every line for one

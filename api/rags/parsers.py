@@ -25,7 +25,7 @@ from typing import Protocol
 import docx
 from pypdf import PdfReader
 
-from config.logger import logger
+from observability.logger import logger
 
 
 class UnsupportedFileType(ValueError):

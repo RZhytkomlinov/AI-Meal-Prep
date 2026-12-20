@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from config.logger import logger
 from cruds.user import UserCRUD
 from models.user import User
+from observability.logger import logger
 
 
 class UserService:

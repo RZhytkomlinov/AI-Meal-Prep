@@ -23,8 +23,8 @@ from pydantic import BaseModel, Field
 from agent.nodes.clarify import MAX_CLARIFICATIONS
 from agent.state import AsyncNode, Intent, MealPlanState
 from config.llm import ModelFactory
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 
 class IntentClassification(BaseModel):

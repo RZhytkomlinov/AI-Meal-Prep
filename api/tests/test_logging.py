@@ -16,17 +16,17 @@ import sys
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from config import telemetry
-from config.logger import JsonFormatter, RequestMetadataFilter, _formatter, configure_logging
-from config.request_metadata import (
+from config.settings import Settings
+from exceptions.handlers import register_error_handlers
+from middleware import RequestMetadataMiddleware
+from observability import telemetry
+from observability.logger import JsonFormatter, RequestMetadataFilter, _formatter, configure_logging
+from observability.request_metadata import (
     UNSET,
     current_request_id,
     reset_request_metadata,
     set_request_metadata,
 )
-from config.settings import Settings
-from exceptions.handlers import register_error_handlers
-from middleware import RequestMetadataMiddleware
 
 
 def _record(**kwargs) -> logging.LogRecord:

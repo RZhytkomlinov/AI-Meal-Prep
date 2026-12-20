@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
-from config.request_metadata import (
+from observability.request_metadata import (
     new_request_id,
     reset_request_metadata,
     set_request_metadata,

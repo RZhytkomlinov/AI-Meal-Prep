@@ -24,8 +24,8 @@ import logging
 from azure.identity import DefaultAzureCredential
 from azure.monitor.opentelemetry import configure_azure_monitor
 
-from config.logger import APP_NAMESPACES, get_logger
 from config.settings import Settings
+from observability.logger import APP_NAMESPACES, get_logger
 
 logger = get_logger()
 

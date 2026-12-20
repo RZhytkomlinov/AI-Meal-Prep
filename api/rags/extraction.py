@@ -23,8 +23,8 @@ from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field, field_validator
 
 from config.llm import ModelFactory
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 from rags.allergens import CANONICAL_ALLERGENS, detect_allergens, normalise_allergen
 from rags.chunking import ParsedRecipe
 

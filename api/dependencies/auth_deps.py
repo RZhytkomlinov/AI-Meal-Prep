@@ -21,13 +21,13 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import PyJWKClient
 
-from config.logger import logger
-from config.request_metadata import user_id_var
 from config.settings import EntraSettings, Settings
 from dependencies.db_deps import get_app_settings, get_external
 from dependencies.service_deps import get_user_service
 from external_services import ExternalServices
 from models.user import User
+from observability.logger import logger
+from observability.request_metadata import user_id_var
 from services.user import UserService
 
 _bearer = HTTPBearer(auto_error=True)

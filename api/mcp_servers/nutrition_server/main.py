@@ -16,10 +16,10 @@ import asyncio
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-from config.logger import configure_logging, get_logger
 from config.settings import Settings, get_settings
-from config.telemetry import configure_telemetry
 from mcp_servers.runtime import serve
+from observability.logger import configure_logging, get_logger
+from observability.telemetry import configure_telemetry
 
 logger = get_logger("mcp.nutrition")
 

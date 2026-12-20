@@ -8,9 +8,9 @@ from typing import Any
 from langchain_core.tools import BaseTool
 
 from agent.tools.recipe_search import build_recipe_search_tool
-from config.logger import logger
 from config.settings import Settings
 from mcp_client.client import get_mcp_tools as _get_mcp_tools
+from observability.logger import logger
 from rags.retriever import RecipeRetriever
 
 __all__ = ["build_tools", "get_mcp_tools_for_user", "retriever_from_config", "user_id_from"]

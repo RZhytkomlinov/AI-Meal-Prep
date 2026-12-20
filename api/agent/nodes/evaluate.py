@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from agent.graph_schemas import WeekPlan
 from agent.state import MealPlanState
-from config.logger import logger
+from observability.logger import logger
 from rags.allergens import find_violations, normalise_allergen
 
 

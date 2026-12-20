@@ -54,8 +54,8 @@ from azure.search.documents.indexes.models import (
     VectorSearchProfile,
 )
 
-from config.logger import configure_logging
 from config.settings import SearchSettings, Settings, get_settings
+from observability.logger import configure_logging
 
 HNSW_CONFIG_NAME = "recipes-hnsw"
 SCORING_PROFILE_NAME = "recipes-boost"

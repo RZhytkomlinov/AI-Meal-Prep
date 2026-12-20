@@ -23,8 +23,8 @@ from tenacity import (
 )
 
 from config.llm import AzureOpenAIAuth, azure_openai_auth
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 T = TypeVar("T")
 

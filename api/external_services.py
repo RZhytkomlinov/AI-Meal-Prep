@@ -38,8 +38,8 @@ from agent.persistence import create_persistence
 from config.clients import AzureClients
 from config.database import Database
 from config.llm import ModelFactory
-from config.logger import get_logger
 from config.settings import Settings
+from observability.logger import get_logger
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor
 from rags.ingestion_queue import QueueBackend, create_queue_backend

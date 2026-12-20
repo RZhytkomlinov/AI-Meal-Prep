@@ -15,8 +15,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from config.logger import get_logger
 from external_services import ExternalServices
+from observability.logger import get_logger
 
 logger = get_logger("app.lifespan")
 

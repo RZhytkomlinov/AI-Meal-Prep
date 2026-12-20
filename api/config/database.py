@@ -13,9 +13,9 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from config.logger import logger
 from config.settings import AzureSQLSettings
 from config.sqlalchemy_config import AzureSQLTokenListener, build_azure_sql_url
+from observability.logger import logger
 
 
 class Database:

@@ -23,10 +23,10 @@ import asyncio
 import contextlib
 import signal
 
-from config.logger import configure_logging
 from config.settings import Settings, get_settings
-from config.telemetry import configure_telemetry
 from external_services import ExternalServices
+from observability.logger import configure_logging
+from observability.telemetry import configure_telemetry
 from rags.ingestion_worker import IngestionWorker
 
 

@@ -28,8 +28,8 @@ from agent.graph_schemas import WeekPlan
 from agent.state import MealPlanState, Preference
 from agent.tools import build_tools, retriever_from_config, user_id_from
 from config.llm import ModelFactory
-from config.logger import logger
 from config.settings import Settings
+from observability.logger import logger
 
 _SYSTEM_PROMPT = """You are a meal-planning assistant. Produce a structured \
 week of meals.

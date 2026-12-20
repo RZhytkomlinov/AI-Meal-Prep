@@ -12,11 +12,11 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app_lifespan import lifespan
-from config.logger import configure_logging
 from config.settings import Settings, get_settings
-from config.telemetry import configure_telemetry
 from exceptions.handlers import register_error_handlers
 from middleware import RequestMetadataMiddleware
+from observability.logger import configure_logging
+from observability.telemetry import configure_telemetry
 from routers import agent, auth, health, rag, user
 
 DESCRIPTION = """

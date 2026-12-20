@@ -24,8 +24,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from config.logger import get_logger
-from config.request_metadata import UNSET, current_request_id
+from observability.logger import get_logger
+from observability.request_metadata import UNSET, current_request_id
 
 logger = get_logger()
 

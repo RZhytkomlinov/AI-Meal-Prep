@@ -38,11 +38,11 @@ from azure.cosmos.aio import ContainerProxy
 from azure.cosmos.exceptions import CosmosResourceNotFoundError
 from mcp.server.fastmcp import Context, FastMCP
 
-from config.logger import configure_logging, get_logger
 from config.settings import Settings, get_settings
-from config.telemetry import configure_telemetry
 from external_services import ExternalServices
 from mcp_servers.runtime import serve
+from observability.logger import configure_logging, get_logger
+from observability.telemetry import configure_telemetry
 
 logger = get_logger("mcp.pantry")
 
