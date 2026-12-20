@@ -4,6 +4,7 @@ all: a required field with no value in ``.env``."""
 from __future__ import annotations
 
 import pytest
+from pydantic_settings import SettingsError
 
 from config.settings import Settings, get_settings
 
@@ -92,3 +93,24 @@ def test_get_settings_honours_api_env_file(tmp_path, monkeypatch):
 def test_app_env_accepts_known_values(monkeypatch, value):
     monkeypatch.setenv("APP_ENV", value)
     assert Settings(_env_file=None).app_env == value
+
+
+def test_cors_origins_from_the_environment_must_be_json(monkeypatch):
+    """`cors_origins` is `list[str]`, and pydantic-settings parses a complex
+    type out of the environment as JSON. A bare URL is not a one-element list,
+    it is a SettingsError - raised while Settings is built, which `main.py`
+    does at process entry, so the whole process dies rather than falling back
+    to the default.
+
+    The app layer's Container App set a bare URL and would have crashlooped on
+    the first deploy; this is the regression test for the `jsonencode` that
+    replaced it. Anything that hands CORS_ORIGINS to this app - Terraform,
+    compose, a shell - has to emit a JSON array.
+    """
+    monkeypatch.setenv("CORS_ORIGINS", "https://ui.example.net")
+    with pytest.raises(SettingsError):
+        Settings(_env_file=None)
+
+    monkeypatch.setenv("CORS_ORIGINS", '["https://ui.example.net"]')
+    settings = Settings(_env_file=None)
+    assert settings.cors_origins == ["https://ui.example.net"]

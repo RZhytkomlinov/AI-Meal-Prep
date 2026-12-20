@@ -71,6 +71,17 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   wonder whether it was forgotten.
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
+- **A list-typed setting must arrive as JSON.** `cors_origins` is the only
+  one, and pydantic-settings parses any complex type out of the environment as
+  JSON - so `CORS_ORIGINS=https://ui.example.net` is not a one-element list, it
+  is a `SettingsError`, raised while `Settings` is being built. `main.py` does
+  that at process entry, so the process dies rather than falling back to the
+  default. Terraform therefore emits `jsonencode([...])`, compose and `.env`
+  must write `["https://..."]`, and
+  `test_cors_origins_from_the_environment_must_be_json` is the regression
+  test. The app layer shipped a bare URL for two commits and would have
+  crashlooped on the first deploy; nothing caught it because the only CORS test
+  exercised the default.
 - **One settings object.** `config/settings.py` composes per-service groups.
   Read it through the `get_app_settings` dependency (or take a `Settings`
   argument) - `get_settings()` is called only at process entry points
@@ -278,7 +289,7 @@ two-page cap means for the code.
 
 ### The one thing to know first
 
-**The suite now runs: 370 passed, `ruff check` and `ruff format` clean.** Up
+**The suite now runs: 374 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

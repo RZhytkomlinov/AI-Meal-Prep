@@ -270,6 +270,11 @@ resource "azurerm_container_app" "mcp" {
         }
       }
 
+      # No probes here, unlike the API: these servers expose `@mcp.tool()`
+      # and nothing else, so there is no HTTP path to ask, and a TCP check is
+      # exactly what Container Apps does by default anyway. Repeating the
+      # default as a block would only look like it was configured.
+      #
       # FastMCP binds 127.0.0.1:8000 unless told otherwise, and reads these
       # two from the environment. Without the host override the container
       # listens on loopback only, the ingress probe never succeeds, and the
@@ -350,7 +355,14 @@ resource "azurerm_container_app" "api" {
             ENTRA_CLIENT_ID = var.entra_client_id
 
             # The UI's own origin, so the browser can call this API at all.
-            CORS_ORIGINS = "https://${azurerm_static_web_app.ui.default_host_name}"
+            #
+            # jsonencode, not a bare URL: `cors_origins` is `list[str]`, and
+            # pydantic-settings parses a complex type out of the environment as
+            # JSON. A bare string is not a one-element list, it is a parse
+            # error - raised while Settings is being built, which `main.py`
+            # does at process entry, so the API would crashloop before serving
+            # anything rather than merely ignoring the value.
+            CORS_ORIGINS = jsonencode(["https://${azurerm_static_web_app.ui.default_host_name}"])
 
             # Internal FQDNs: these resolve only inside the environment.
             MCP_NUTRITION_URL = "https://${azurerm_container_app.mcp["nutrition"].ingress[0].fqdn}/mcp"
@@ -368,6 +380,54 @@ resource "azurerm_container_app" "api" {
       env {
         name        = "MCP_INTERNAL_TOKEN"
         secret_name = "mcp-internal-token"
+      }
+
+      # Without any probe Container Apps falls back to a TCP check, which only
+      # proves the port is bound - and uvicorn binds it before the lifespan has
+      # built the SQL engine and the Azure clients. `/health/live` and
+      # `/health/ready` exist for exactly this; the Dockerfile's HEALTHCHECK is
+      # a Docker directive that Container Apps ignores.
+      #
+      # Which endpoint goes where is the part that matters. `/health/ready`
+      # returns 503 when SQL is unreachable, and this database is serverless
+      # and auto-pauses - so on liveness it would restart the container every
+      # time the database went to sleep, turning a slow first request into a
+      # crash loop. Liveness therefore asks `/health/live`, which touches no
+      # dependency, and only readiness asks `/health/ready`.
+      startup_probe {
+        transport = "HTTP"
+        port      = 8000
+        path      = "/health/live"
+
+        # 12 x 5s: a cold start pulling a 250 MB image has time to finish
+        # before liveness starts counting failures.
+        interval_seconds        = 5
+        timeout                 = 3
+        failure_count_threshold = 12
+      }
+
+      liveness_probe {
+        transport = "HTTP"
+        port      = 8000
+        path      = "/health/live"
+
+        interval_seconds        = 30
+        timeout                 = 3
+        failure_count_threshold = 3
+      }
+
+      readiness_probe {
+        transport = "HTTP"
+        port      = 8000
+        path      = "/health/ready"
+
+        # 12 x 10s of grace, because the first request to a paused serverless
+        # database is what resumes it, and that takes up to a minute. Failing
+        # readiness only holds traffic back; it does not restart anything.
+        interval_seconds        = 10
+        timeout                 = 5
+        failure_count_threshold = 12
+        success_count_threshold = 1
       }
     }
   }
@@ -395,6 +455,9 @@ resource "azurerm_container_app" "worker" {
   }
 
   # No ingress block at all: nothing calls the worker, it polls the queue.
+  # No probes either, for the same reason - it serves no port, so every probe
+  # transport has nothing to connect to. A wedged worker shows up as a queue
+  # that stops draining, which is a metric rather than a probe.
 
   template {
     # One replica, always, while the stack is up. Scaling this to zero wants a
