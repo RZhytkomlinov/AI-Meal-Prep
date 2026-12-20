@@ -78,6 +78,17 @@ locals {
 
   image = "${azurerm_container_registry.main.login_server}/${var.image_repository}:${var.image_tag}"
 
+  # Explicit scope, else the conventional one derived from the client id, else
+  # blank - a conditional rather than `coalesce`, which errors when every
+  # argument is empty instead of returning "". Blank is a legitimate state
+  # here: entra_client_id defaults to "" and the UI then reports the missing
+  # scope itself.
+  ui_api_scope = (
+    var.entra_api_scope != ""
+    ? var.entra_api_scope
+    : var.entra_client_id != "" ? "api://${var.entra_client_id}/access_as_user" : ""
+  )
+
   tags = merge({
     project     = var.project
     environment = var.environment

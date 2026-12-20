@@ -38,10 +38,24 @@ output "ui_env_fragment" {
     The UI's build-time configuration: `terraform output -raw ui_env_fragment`
     into `simple_ui/.env`. Vite inlines these at build time, so the UI must be
     rebuilt when the API's hostname changes.
+
+    This is every variable `simple_ui/src` reads - check it against
+    `grep -ro 'import.meta.env.[A-Z_]*' simple_ui/src` after touching either
+    side. It once emitted VITE_API_BASE_URL, which nothing read, while omitting
+    VITE_API_SCOPE and VITE_AZURE_REDIRECT_URI, which the UI requires: the
+    deployed app could not complete sign-in, and nothing failed until a human
+    tried it.
+
+    VITE_AZURE_REDIRECT_URI must ALSO be registered as a SPA redirect URI on
+    the app registration, which Terraform cannot do - this setup deliberately
+    holds no Graph permissions - so add it by hand or sign-in fails with
+    AADSTS50011.
   EOT
   value       = <<-EOT
     VITE_API_BASE_URL=https://${azurerm_container_app.api.ingress[0].fqdn}
     VITE_AZURE_CLIENT_ID=${var.entra_client_id}
     VITE_AZURE_TENANT_ID=${var.entra_tenant_id}
+    VITE_AZURE_REDIRECT_URI=https://${azurerm_static_web_app.ui.default_host_name}
+    VITE_API_SCOPE=${local.ui_api_scope}
   EOT
 }

@@ -52,6 +52,18 @@ variable "entra_client_id" {
   default     = ""
 }
 
+variable "entra_api_scope" {
+  description = <<-EOT
+    The API's own scope, as exposed under "Expose an API" on the backend app
+    registration - the UI requests it and the API validates the resulting
+    token's audience against entra_client_id. Blank derives the conventional
+    `api://<client-id>/access_as_user`, which is right if you accepted the
+    portal's default when exposing the scope; set it explicitly if you did not.
+  EOT
+  type        = string
+  default     = ""
+}
+
 variable "search_endpoint" {
   description = <<-EOT
     Overrides the endpoint read from the search layer's state. Needed only

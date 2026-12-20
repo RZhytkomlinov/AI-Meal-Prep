@@ -1,6 +1,6 @@
 # AIB2B - working notes for Claude
 
-AI meal-planning API. Python 3.11+, FastAPI, LangGraph, Azure. Portfolio
+AI meal-planning API. Python 3.12, FastAPI, LangGraph, Azure. Portfolio
 project aimed at junior/mid AI-engineer roles, so the code is meant to read
 like production work, not a tutorial.
 
@@ -71,6 +71,26 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   wonder whether it was forgotten.
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
+- **One Python version, everywhere.** `api/.python-version` pins 3.12 and
+  `api/Dockerfile` builds `python:3.12-slim-bookworm`, so CI tests the
+  interpreter the container runs. They disagreed until 2026-12-20 - the file
+  said 3.11 - which meant all three CI jobs validated a Python the deployment
+  never used, and `filterwarnings = ["error::DeprecationWarning"]` makes this
+  project unusually sensitive to that. `pyproject.toml` still declares
+  `requires-python = ">=3.11"`: lowering it to 3.12 means relocking, so the
+  floor is a compatibility claim that nothing exercises. Treat 3.12 as the
+  supported version.
+- **The UI's env is `ui_env_fragment`, and the two sides must be compared.**
+  Everything `simple_ui/src` reads via `import.meta.env` has to appear in
+  `terraform/app/outputs.tf`, and nothing else should. It emitted
+  `VITE_API_BASE_URL`, which nothing read, while omitting `VITE_API_SCOPE` and
+  `VITE_AZURE_REDIRECT_URI`, which the UI requires - and `App.jsx` hardcoded
+  `http://localhost:8000/auth` regardless, so a deployed UI called the
+  visitor's own machine and the browser blocked it as mixed content. Check it
+  with `grep -ro 'import.meta.env.[A-Z_]*' simple_ui/src` against the output
+  whenever either side changes. `VITE_AZURE_REDIRECT_URI` must also be
+  registered as a SPA redirect URI by hand; Terraform holds no Graph
+  permissions, and an unregistered one fails with AADSTS50011.
 - **A list-typed setting must arrive as JSON.** `cors_origins` is the only
   one, and pydantic-settings parses any complex type out of the environment as
   JSON - so `CORS_ORIGINS=https://ui.example.net` is not a one-element list, it

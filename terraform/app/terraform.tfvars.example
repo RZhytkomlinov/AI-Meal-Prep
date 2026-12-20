@@ -16,6 +16,10 @@ mcp_internal_token = ""
 entra_tenant_id = ""
 entra_client_id = ""
 
+# Leave blank to derive api://<entra_client_id>/access_as_user. Set it only if
+# the scope you exposed on the app registration is named differently.
+# entra_api_scope = ""
+
 # 0 scales the API to zero between requests: free, and slow on the first one.
 # Set it to 1 while recording a demo so that request is not a cold start.
 # api_min_replicas = 0
