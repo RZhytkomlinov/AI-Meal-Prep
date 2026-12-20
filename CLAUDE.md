@@ -425,7 +425,13 @@ has not changed.
   `curl -4` versus `curl -6` against that host; a 6/6 against 3/6 split is
   the tell. Fix for the session, as administrator:
   `netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4` (restore with
-  `35 4`).
+  `35 4`). **It needs an elevated shell**, and a plain one fails with
+  "requires elevation" rather than anything about IPv6. Check whether it took
+  with `netsh interface ipv6 show prefixpolicies` - note the plural, where the
+  setter is singular; the singular spelling answers "The following command was
+  not found", which reads like a Windows version difference and is not one.
+  Precedence 35 on `::ffff:0:0/96` is the default, meaning the fix is NOT
+  applied; 60 means it is.
 - **The deploy pipeline authenticates with OIDC, and its first apply cannot
   be its own.** `platform/` creates `id-deploy-*`, a user-assigned managed
   identity, with federated credentials for `ref:refs/heads/main` and for

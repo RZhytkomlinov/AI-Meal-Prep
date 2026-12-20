@@ -504,21 +504,25 @@ resource "azurerm_user_assigned_identity" "deploy" {
 # required-reviewer gate in front of an apply. Both exist so the gate can be
 # switched on without a Terraform change - an identity may hold 20.
 resource "azurerm_federated_identity_credential" "deploy_main" {
-  name                = "github-main"
-  resource_group_name = local.rg_name
-  parent_id           = azurerm_user_assigned_identity.deploy.id
-  audience            = ["api://AzureADTokenExchange"]
-  issuer              = "https://token.actions.githubusercontent.com"
-  subject             = "repo:${var.github_repository}:ref:refs/heads/main"
+  name = "github-main"
+
+  # `user_assigned_identity_id`, not `parent_id` + `resource_group_name`:
+  # azurerm 4.81 deprecates both of those and drops them in 5.x.
+  user_assigned_identity_id = azurerm_user_assigned_identity.deploy.id
+  audience                  = ["api://AzureADTokenExchange"]
+  issuer                    = "https://token.actions.githubusercontent.com"
+  subject                   = "repo:${var.github_repository}:ref:refs/heads/main"
 }
 
 resource "azurerm_federated_identity_credential" "deploy_environment" {
-  name                = "github-environment-production"
-  resource_group_name = local.rg_name
-  parent_id           = azurerm_user_assigned_identity.deploy.id
-  audience            = ["api://AzureADTokenExchange"]
-  issuer              = "https://token.actions.githubusercontent.com"
-  subject             = "repo:${var.github_repository}:environment:production"
+  name = "github-environment-production"
+
+  # `user_assigned_identity_id`, not `parent_id` + `resource_group_name`:
+  # azurerm 4.81 deprecates both of those and drops them in 5.x.
+  user_assigned_identity_id = azurerm_user_assigned_identity.deploy.id
+  audience                  = ["api://AzureADTokenExchange"]
+  issuer                    = "https://token.actions.githubusercontent.com"
+  subject                   = "repo:${var.github_repository}:environment:production"
 }
 
 # Contributor over the one resource group, because the app layer creates the
