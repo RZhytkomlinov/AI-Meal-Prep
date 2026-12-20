@@ -94,3 +94,23 @@ resource "azurerm_role_assignment" "service_contributor" {
   role_definition_name = "Search Service Contributor"
   principal_id         = local.platform.developer_principal_id
 }
+
+# The deployed apps query the index as the user-assigned identity. Index Data
+# Contributor alone cannot create an index, which is why `rags.index_schema`
+# needs Service Contributor as well - the API only reads, but the same pair is
+# assigned so an operator can rebuild the index from the deployed image too.
+resource "azurerm_role_assignment" "app_index_data_contributor" {
+  count = local.platform.managed_identity_principal_id != null ? 1 : 0
+
+  scope                = azurerm_search_service.main.id
+  role_definition_name = "Search Index Data Contributor"
+  principal_id         = local.platform.managed_identity_principal_id
+}
+
+resource "azurerm_role_assignment" "app_service_contributor" {
+  count = local.platform.managed_identity_principal_id != null ? 1 : 0
+
+  scope                = azurerm_search_service.main.id
+  role_definition_name = "Search Service Contributor"
+  principal_id         = local.platform.managed_identity_principal_id
+}

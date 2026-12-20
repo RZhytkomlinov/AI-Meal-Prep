@@ -182,22 +182,62 @@ move the state with it.** Whoever holds `terraform.tfstate` and
 an empty folder will cheerfully plan to create everything from scratch,
 including the three adopted resources it must never recreate.
 
+## `app/` - the deployment
+
+Azure Container Registry, a consumption-only Container Apps environment, five
+Container Apps and a Static Web App. This is the layer that exists to be stood
+up for a demo and destroyed afterwards, which is why it has a state of its own.
+
+```bash
+# first bring-up: the registry has to exist before an app can name an image
+terraform -chdir=terraform/app apply -target=azurerm_container_registry.main
+az acr login --name cr<project><env><suffix>
+docker build -t cr<...>.azurecr.io/mealplanner:latest api/
+docker push cr<...>.azurecr.io/mealplanner:latest
+terraform -chdir=terraform/app apply
+
+# afterwards
+terraform -chdir=terraform/app destroy
+```
+
+**One image, five apps.** The API, the worker and the three MCP servers are
+the same image with different commands, so there is one build, one push and
+one 10 GB registry rather than five of each.
+
+**The tool servers are on internal ingress only.** The MCP internal token is a
+shared secret rather than a per-user credential, so a tool server reachable
+from the internet would let anyone who learned it read any user's pantry. They
+get `*.internal.<env domain>` names that resolve only inside the environment.
+
+**The identity is the platform layer's.** Its data-plane role assignments live
+there too, for both reasons the next section gives. `AcrPull` is the one
+exception and lives here, because the registry does.
+
+**Costs:** ACR Basic at $0.1666/day is the only standing charge. A
+consumption-only environment has no environment fee - that $0.10/hour meter is
+for Dedicated workload profiles, which is why this layer declares no
+`workload_profile` block at all - and compute is billed only while a replica is
+awake. The API scales to zero; the worker does not, for the reason its comment
+gives. Static Web Apps Free is free.
+
+### Why the identity is not in here
+
+A system-assigned identity would be destroyed along with the apps, so every
+bring-up would re-create five sets of role assignments - and on this
+subscription `az role assignment create` fails outright with
+`MissingSubscription` whatever the arguments (see `docs/azure-resources.md`),
+so doing it by hand is not a fallback. The user-assigned identity therefore
+lives in `platform/` beside its role assignments, exactly as
+`azurerm_user_assigned_identity.sql` always has, and this layer only consumes
+its id.
+
 ## Not here yet
 
-Container Apps for the API, the three MCP servers and the ingestion worker,
-Static Web Apps for the UI, and the GitHub Actions workflow with OIDC
-federation.
-
-Those get a third layer, `app/`, rather than joining either of these. It is
-the deployment itself, so it is the one thing here meant to be stood up for a
-demo and destroyed afterwards - which only works if it has a state of its own.
-
-Two placement notes for when it is written. The apps' **user-assigned managed
-identity belongs in `platform/`**, with its data-plane role assignments,
-exactly as `azurerm_user_assigned_identity.sql` already does: a system-assigned
-identity would be destroyed along with the apps, so every bring-up would
-re-create five sets of role assignments, and on this subscription
-`az role assignment create` fails outright (see `docs/azure-resources.md`).
-And a consumption-only Container Apps environment carries **no** environment
-charge - that fee applies to Dedicated workload profiles - so nothing stands
-idle but ACR, at $0.17/day.
+The GitHub Actions deploy workflow with OIDC federation. It wants a federated
+credential on an app registration and a role assignment for it, neither of
+which exists yet, and the deploy job then has the state question to answer:
+this layer's state is local, so a workflow cannot `terraform apply` it. Either
+the app layer moves to the `azurerm` backend - the `tfstate` container is
+already there for it - or the workflow builds, pushes and runs
+`az containerapp update`, and Terraform reconciles the tag on the next apply.
+The first is cleaner; the second needs nothing to exist first.

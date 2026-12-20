@@ -1,0 +1,24 @@
+# Copy to terraform.tfvars and fill in; that file is gitignored.
+#
+# name_suffix MUST match the other two layers. It is what makes the registry
+# name globally unique, and a different value here points the apps at a
+# registry that holds no images.
+
+subscription_id = "00000000-0000-0000-0000-000000000000"
+name_suffix     = "saas1"
+
+# openssl rand -hex 24
+mcp_internal_token = ""
+
+# The app registration the UI signs in against and the API validates tokens
+# for. Not managed by Terraform: creating app registrations needs Graph
+# permissions this setup deliberately does not grant itself.
+entra_tenant_id = ""
+entra_client_id = ""
+
+# 0 scales the API to zero between requests: free, and slow on the first one.
+# Set it to 1 while recording a demo so that request is not a cold start.
+# api_min_replicas = 0
+
+# Only needed if the search layer has been destroyed while this one is up.
+# search_endpoint = ""

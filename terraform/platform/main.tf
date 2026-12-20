@@ -394,3 +394,66 @@ resource "azurerm_cosmosdb_sql_role_assignment" "data_contributor" {
   role_definition_id = "${azurerm_cosmosdb_account.main.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002"
   scope              = azurerm_cosmosdb_account.main.id
 }
+
+# --- Data-plane access for the deployed apps --------------------------------
+#
+# The same set again, for the user-assigned identity the Container Apps run as.
+# It lives here rather than in `app/` deliberately: a system-assigned identity
+# would be destroyed with the apps, so every bring-up would re-create five sets
+# of role assignments - and on this subscription `az role assignment create`
+# fails outright with MissingSubscription (see docs/azure-resources.md), so
+# re-creating them by hand is not a fallback.
+#
+# AcrPull is the exception and lives in `app/`, because the registry does.
+
+locals {
+  # Null when no identity name is configured, which is how a local-only setup
+  # skips all of this.
+  app_identity_principal_id = one(azurerm_user_assigned_identity.sql[*].principal_id)
+  app_identity_count        = var.managed_identity_name != "" ? 1 : 0
+}
+
+resource "azurerm_role_assignment" "app_blob" {
+  count = local.app_identity_count
+
+  scope                = azurerm_storage_account.main.id
+  role_definition_name = "Storage Blob Data Contributor"
+  principal_id         = local.app_identity_principal_id
+}
+
+resource "azurerm_role_assignment" "app_queue" {
+  count = local.app_identity_count
+
+  scope                = azurerm_storage_account.main.id
+  role_definition_name = "Storage Queue Data Contributor"
+  principal_id         = local.app_identity_principal_id
+}
+
+resource "azurerm_role_assignment" "app_openai" {
+  count = local.app_identity_count
+
+  scope                = azurerm_cognitive_account.openai.id
+  role_definition_name = "Cognitive Services OpenAI User"
+  principal_id         = local.app_identity_principal_id
+}
+
+resource "azurerm_role_assignment" "app_metrics" {
+  count = local.app_identity_count
+
+  # Telemetry ingestion is Entra-authenticated, and the account carries
+  # local_authentication_enabled = false, so without this the apps export
+  # nothing at all.
+  scope                = azurerm_application_insights.main.id
+  role_definition_name = "Monitoring Metrics Publisher"
+  principal_id         = local.app_identity_principal_id
+}
+
+resource "azurerm_cosmosdb_sql_role_assignment" "app_data_contributor" {
+  count = local.app_identity_count
+
+  resource_group_name = azurerm_resource_group.main.name
+  account_name        = azurerm_cosmosdb_account.main.name
+  principal_id        = local.app_identity_principal_id
+  role_definition_id  = "${azurerm_cosmosdb_account.main.id}/sqlRoleDefinitions/00000000-0000-0000-0000-000000000002"
+  scope               = azurerm_cosmosdb_account.main.id
+}

@@ -77,3 +77,44 @@ output "managed_identity_client_id" {
   description = "Client id for AZURE_SQL_MI_ID, to be set only on deployed compute."
   value       = one(azurerm_user_assigned_identity.sql[*].client_id)
 }
+
+output "managed_identity_id" {
+  description = "Resource id of the apps' identity, for a Container App's identity block."
+  value       = one(azurerm_user_assigned_identity.sql[*].id)
+}
+
+output "managed_identity_principal_id" {
+  description = "Principal id, so the search and app layers can assign their own roles to it."
+  value       = one(azurerm_user_assigned_identity.sql[*].principal_id)
+}
+
+# --- What the app layer needs, which env_file_fragment only had inline -------
+
+output "log_analytics_workspace_id" {
+  description = "Where the Container Apps environment sends its logs."
+  value       = azurerm_log_analytics_workspace.main.id
+}
+
+output "sql_database_name" {
+  value = azurerm_mssql_database.main.name
+}
+
+output "cosmos_database_name" {
+  value = azurerm_cosmosdb_sql_database.main.name
+}
+
+output "blob_container" {
+  value = azurerm_storage_container.uploads.name
+}
+
+output "ingest_queue_name" {
+  value = azurerm_storage_queue.ingestion.name
+}
+
+output "chat_deployment_name" {
+  value = azurerm_cognitive_deployment.chat.name
+}
+
+output "embedding_deployment_name" {
+  value = azurerm_cognitive_deployment.embedding.name
+}

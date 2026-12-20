@@ -153,6 +153,13 @@ stands; `CLAUDE.md` carries the operational detail.
   Two layers, `terraform/platform/` and `terraform/search/`, both applied;
   `terraform/README.md` explains why they are separate and what belongs in
   `app/`.
+- Container Apps and Static Web Apps. **Written, not applied:**
+  `terraform/app/` holds the registry, a consumption-only Container Apps
+  environment, five apps from one image and the UI's Static Web App, and it
+  validates. The API is external and scales to zero, the three MCP servers are
+  internal-only because their token is a shared secret, and the worker holds
+  one replica. Still to do: the first apply, which needs the IPv6 workaround
+  in `CLAUDE.md`, and the deploy workflow.
 - GitHub Actions. **Half done:** `.github/workflows/ci.yml` runs lint, types
   and tests on every push to `main` and every pull request, in three parallel
   jobs, with no Azure and no secrets. Still to add: build, the eval gate and

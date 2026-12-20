@@ -1,0 +1,414 @@
+/**
+ * App layer: the deployment itself.
+ *
+ * Azure Container Registry, a consumption-only Container Apps environment,
+ * five Container Apps built from one image, and a Static Web App for the UI.
+ * Everything that is torn down after a demo lives here; everything that holds
+ * data lives in `platform/`.
+ *
+ * ## Bringing it up
+ *
+ * The registry has to exist before an app can reference an image in it, so
+ * the first apply is in two steps:
+ *
+ *   terraform -chdir=terraform/app apply -target=azurerm_container_registry.main
+ *   # build and push, or run the deploy workflow
+ *   terraform -chdir=terraform/app apply
+ *
+ * After that a redeploy is only a new tag: `apply -var image_tag=<sha>`.
+ *
+ * ## What it costs
+ *
+ * ACR Basic is the only standing charge, $0.1666/day with 10 GB included.
+ * A consumption-only environment has no environment fee - the $0.10/hour
+ * `Environment Management Hour` meter applies to Dedicated workload profiles,
+ * which is why there is no `workload_profile` block here at all. Compute is
+ * $0.0864 per vCPU-hour and $0.0108 per GiB-hour while a replica is awake,
+ * and the API scales to zero. Static Web Apps Free is free.
+ *
+ * So an idle stack is about five dollars a month, and destroying this layer
+ * takes that to nothing.
+ */
+
+data "terraform_remote_state" "platform" {
+  backend = "local"
+
+  config = {
+    path = "${path.module}/../platform/terraform.tfstate"
+  }
+}
+
+# Optional on purpose. The search layer is the one that can bill by the hour,
+# so it may legitimately be destroyed while this layer is up; the API then
+# starts without retrieval rather than failing to come up at all.
+data "terraform_remote_state" "search" {
+  count = var.search_endpoint == "" && fileexists("${path.module}/../search/terraform.tfstate") ? 1 : 0
+
+  backend = "local"
+
+  config = {
+    path = "${path.module}/../search/terraform.tfstate"
+  }
+}
+
+locals {
+  platform = data.terraform_remote_state.platform.outputs
+
+  base      = "${var.project}-${var.environment}-${var.name_suffix}"
+  base_flat = "${var.project}${var.environment}${var.name_suffix}"
+
+  search_endpoint = coalesce(
+    var.search_endpoint,
+    try(one(data.terraform_remote_state.search[*].outputs).search_endpoint, ""),
+  )
+
+  image = "${azurerm_container_registry.main.login_server}/${var.image_repository}:${var.image_tag}"
+
+  tags = merge({
+    project     = var.project
+    environment = var.environment
+    managed_by  = "terraform"
+    layer       = "app"
+  }, var.tags)
+
+  # Settings every app shares. AZURE_CLIENT_ID is the one that is easy to
+  # forget and fatal to omit: without it DefaultAzureCredential inside the
+  # container has no idea which of the subscription's identities it is, and
+  # every keyless call fails with no credential found.
+  common_env = {
+    APP_ENV         = "prod"
+    LOG_LEVEL       = var.log_level
+    LOG_FORMAT      = "auto"
+    AZURE_CLIENT_ID = local.platform.managed_identity_client_id
+
+    APPLICATIONINSIGHTS_CONNECTION_STRING = local.platform.applicationinsights_connection_string
+  }
+
+  # What the API and the worker both need: SQL, Cosmos, Blob, the queue, the
+  # models and Search.
+  data_plane_env = {
+    AZURE_SQL_SERVER   = local.platform.sql_server_fqdn
+    AZURE_SQL_DATABASE = local.platform.sql_database_name
+    USE_DB_AUTH_MI     = "true"
+    AZURE_SQL_MI_ID    = local.platform.managed_identity_client_id
+
+    COSMOS_ENDPOINT = local.platform.cosmos_endpoint
+    COSMOS_DATABASE = local.platform.cosmos_database_name
+
+    BLOB_ACCOUNT_URL  = local.platform.blob_account_url
+    BLOB_CONTAINER    = local.platform.blob_container
+    INGEST_QUEUE_NAME = local.platform.ingest_queue_name
+
+    AZURE_OPENAI_ENDPOINT = local.platform.azure_openai_endpoint
+    LLM_CHAT_MODEL        = "azure_openai:${local.platform.chat_deployment_name}"
+    LLM_EMBEDDING_MODEL   = "azure_openai:${local.platform.embedding_deployment_name}"
+
+    SEARCH_ENDPOINT = local.search_endpoint
+
+    # The queue is the handover between the two, so neither may fall back to
+    # the in-process one: an upload accepted by the API has to be visible to
+    # the worker in another container.
+    INGEST_USE_IN_PROCESS_QUEUE = "false"
+  }
+
+  # One image, three servers, three commands. Each gets its own FQDN, so they
+  # can all listen on 8000 rather than the 8001-8003 that docker-compose uses.
+  mcp_servers = {
+    nutrition = {
+      module = "mcp_servers.nutrition_server.main"
+      env    = {}
+    }
+    pantry = {
+      module = "mcp_servers.pantry_server.main"
+      env = {
+        COSMOS_ENDPOINT = local.platform.cosmos_endpoint
+        COSMOS_DATABASE = local.platform.cosmos_database_name
+      }
+    }
+    grocery = {
+      module = "mcp_servers.grocery_server.main"
+      env    = {}
+    }
+  }
+}
+
+# --- Registry ---------------------------------------------------------------
+
+resource "azurerm_container_registry" "main" {
+  name                = "cr${local.base_flat}"
+  resource_group_name = local.platform.resource_group_name
+  location            = local.platform.location
+
+  # Basic includes 10 GB, which is more than one Python image needs. Standard
+  # buys 100 GB and geo-replication, neither of which applies here.
+  sku = "Basic"
+
+  # Keyless. The apps pull as the managed identity through AcrPull below, and
+  # the deploy workflow logs in with its OIDC federated credential, so there
+  # is no admin password to leak or rotate.
+  admin_enabled = false
+
+  tags = local.tags
+}
+
+resource "azurerm_role_assignment" "acr_pull" {
+  # The only role assignment in this layer: the others live in `platform/`,
+  # where the identity does, so a teardown here does not take them with it.
+  # This one has to be here because the registry is.
+  scope                = azurerm_container_registry.main.id
+  role_definition_name = "AcrPull"
+  principal_id         = local.platform.managed_identity_principal_id
+}
+
+# --- Environment --------------------------------------------------------------
+
+resource "azurerm_container_app_environment" "main" {
+  name                = "cae-${local.base}"
+  resource_group_name = local.platform.resource_group_name
+  location            = local.platform.location
+
+  # Consumption only. Declaring a workload_profile block - even the
+  # "Consumption" one - puts the environment on the Dedicated plan and starts
+  # the $0.10/hour environment fee, which is the single largest avoidable
+  # cost in this whole project.
+
+  log_analytics_workspace_id = local.platform.log_analytics_workspace_id
+
+  tags = local.tags
+}
+
+# --- MCP tool servers -----------------------------------------------------------
+
+resource "azurerm_container_app" "mcp" {
+  for_each = local.mcp_servers
+
+  name                         = "ca-mcp-${each.key}-${var.environment}"
+  container_app_environment_id = azurerm_container_app_environment.main.id
+  resource_group_name          = local.platform.resource_group_name
+  revision_mode                = "Single"
+  tags                         = local.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [local.platform.managed_identity_id]
+  }
+
+  registry {
+    server   = azurerm_container_registry.main.login_server
+    identity = local.platform.managed_identity_id
+  }
+
+  secret {
+    name  = "mcp-internal-token"
+    value = var.mcp_internal_token
+  }
+
+  ingress {
+    # Never external. The internal token is a shared secret, not a per-user
+    # credential, so a tool server on the open internet would let anyone who
+    # learned it read any user's pantry.
+    external_enabled = false
+    target_port      = 8000
+    transport        = "http"
+
+    traffic_weight {
+      latest_revision = true
+      percentage      = 100
+    }
+  }
+
+  template {
+    min_replicas = 0
+    max_replicas = 1
+
+    container {
+      name   = "mcp-${each.key}"
+      image  = local.image
+      cpu    = 0.25
+      memory = "0.5Gi"
+
+      command = ["python", "-m", each.value.module]
+
+      dynamic "env" {
+        for_each = merge(local.common_env, each.value.env)
+
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      # FastMCP binds 127.0.0.1:8000 unless told otherwise, and reads these
+      # two from the environment. Without the host override the container
+      # listens on loopback only, the ingress probe never succeeds, and the
+      # revision sits unhealthy with nothing in the logs to explain it.
+      env {
+        name  = "FASTMCP_HOST"
+        value = "0.0.0.0"
+      }
+
+      env {
+        name  = "FASTMCP_PORT"
+        value = "8000"
+      }
+
+      env {
+        name        = "MCP_INTERNAL_TOKEN"
+        secret_name = "mcp-internal-token"
+      }
+    }
+  }
+
+  depends_on = [azurerm_role_assignment.acr_pull]
+}
+
+# --- The API -----------------------------------------------------------------
+
+resource "azurerm_container_app" "api" {
+  name                         = "ca-api-${var.environment}"
+  container_app_environment_id = azurerm_container_app_environment.main.id
+  resource_group_name          = local.platform.resource_group_name
+  revision_mode                = "Single"
+  tags                         = local.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [local.platform.managed_identity_id]
+  }
+
+  registry {
+    server   = azurerm_container_registry.main.login_server
+    identity = local.platform.managed_identity_id
+  }
+
+  secret {
+    name  = "mcp-internal-token"
+    value = var.mcp_internal_token
+  }
+
+  ingress {
+    external_enabled = true
+    target_port      = 8000
+    transport        = "auto"
+
+    traffic_weight {
+      latest_revision = true
+      percentage      = 100
+    }
+  }
+
+  template {
+    min_replicas = var.api_min_replicas
+    max_replicas = var.api_max_replicas
+
+    container {
+      name   = "api"
+      image  = local.image
+      cpu    = 0.5
+      memory = "1Gi"
+
+      command = ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+      dynamic "env" {
+        for_each = merge(
+          local.common_env,
+          local.data_plane_env,
+          {
+            ENTRA_TENANT_ID = var.entra_tenant_id
+            ENTRA_CLIENT_ID = var.entra_client_id
+
+            # The UI's own origin, so the browser can call this API at all.
+            CORS_ORIGINS = "https://${azurerm_static_web_app.ui.default_host_name}"
+
+            # Internal FQDNs: these resolve only inside the environment.
+            MCP_NUTRITION_URL = "https://${azurerm_container_app.mcp["nutrition"].ingress[0].fqdn}/mcp"
+            MCP_PANTRY_URL    = "https://${azurerm_container_app.mcp["pantry"].ingress[0].fqdn}/mcp"
+            MCP_GROCERY_URL   = "https://${azurerm_container_app.mcp["grocery"].ingress[0].fqdn}/mcp"
+          },
+        )
+
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+
+      env {
+        name        = "MCP_INTERNAL_TOKEN"
+        secret_name = "mcp-internal-token"
+      }
+    }
+  }
+
+  depends_on = [azurerm_role_assignment.acr_pull]
+}
+
+# --- The ingestion worker ------------------------------------------------------
+
+resource "azurerm_container_app" "worker" {
+  name                         = "ca-worker-${var.environment}"
+  container_app_environment_id = azurerm_container_app_environment.main.id
+  resource_group_name          = local.platform.resource_group_name
+  revision_mode                = "Single"
+  tags                         = local.tags
+
+  identity {
+    type         = "UserAssigned"
+    identity_ids = [local.platform.managed_identity_id]
+  }
+
+  registry {
+    server   = azurerm_container_registry.main.login_server
+    identity = local.platform.managed_identity_id
+  }
+
+  # No ingress block at all: nothing calls the worker, it polls the queue.
+
+  template {
+    # One replica, always, while the stack is up. Scaling this to zero wants a
+    # KEDA azure-queue rule, and a queue scaler authenticates with a
+    # connection string or its own workload identity - the first is a key this
+    # project does not keep and the second is more machinery than a stack that
+    # exists for the length of a demo can justify. At 0.25 vCPU this is about
+    # $0.027 an hour; the honest fix is to destroy the layer afterwards, which
+    # is what it is built for.
+    min_replicas = 1
+    max_replicas = 1
+
+    container {
+      name   = "worker"
+      image  = local.image
+      cpu    = 0.25
+      memory = "0.5Gi"
+
+      command = ["python", "-m", "rags.worker"]
+
+      dynamic "env" {
+        for_each = merge(local.common_env, local.data_plane_env)
+
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+    }
+  }
+
+  depends_on = [azurerm_role_assignment.acr_pull]
+}
+
+# --- The UI --------------------------------------------------------------------
+
+resource "azurerm_static_web_app" "ui" {
+  name                = "swa-${local.base}"
+  resource_group_name = local.platform.resource_group_name
+
+  # Static Web Apps is not available in every region; West Europe is one of
+  # the handful it is, and the platform layer already lives there.
+  location = local.platform.location
+
+  sku_tier = "Free"
+  sku_size = "Free"
+
+  tags = local.tags
+}

@@ -26,7 +26,7 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   alembic/            migrations
   tests/              pytest; no Azure needed
 simple_ui/            Vite + React + MSAL sign-in
-terraform/            platform/ and search/ layers; see its README
+terraform/            platform/, search/ and app/ layers; see its README
 docs/                 architecture notes, Azure inventory, ADRs
 ```
 
@@ -100,6 +100,13 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   strings. Settings treat every key as optional; `uses_key` picks the path.
 - **Routers stay thin.** Validation and HTTP concerns only; logic goes in
   `services/`.
+- **FastMCP binds `127.0.0.1:8000` unless told otherwise.** It reads
+  `FASTMCP_HOST` and `FASTMCP_PORT` from the environment, and the servers are
+  built with `FastMCP(name, stateless_http=True)`, which passes neither. In a
+  container that means the published port reaches a server listening on the
+  container's own loopback, with nothing in the logs to say so -
+  `docker-compose.yml` had mapped 8001-8003 to a server on 8000 since Phase 0.
+  Both compose and `terraform/app/` now set the two explicitly.
 - **Identity is never a model-supplied argument.** An MCP tool must not take
   `user_id` from the LLM - it travels in a transport header. A model that can
   name a user id can read another user's data.
@@ -147,7 +154,7 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   (West Europe) and the whole stack costs **nothing**. Regenerate `api/.env`
   with `terraform -chdir=terraform/<layer> output -raw env_file_fragment`;
   never hand-edit the endpoints.
-- **Two Terraform layers, each named for its contents.**
+- **Three Terraform layers, each named for its contents.**
   `terraform/platform/` holds Blob, Cosmos, Azure SQL, the Azure OpenAI
   account and its deployments, Log Analytics, App Insights and every
   data-plane role assignment. `terraform/search/` holds Azure AI Search
@@ -246,7 +253,9 @@ Phase 4 is about two thirds done: both Terraform layers are written and
 applied, CI runs lint, types and tests on every push and pull request, and
 logs are structured JSON correlated by request id and exported to Application
 Insights. What is left of it is the deployment itself - Container Apps,
-Static Web Apps, the deploy job - plus per-user rate limiting. Phase 3 has barely
+Static Web Apps, the deploy job - plus per-user rate limiting. The `app/`
+layer itself is written and validates; what is left of the deployment is
+applying it and the deploy workflow. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
 prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
@@ -385,7 +394,10 @@ has not changed.
   deploy into a torn-down environment would only ever sit red. The one thing
   this does not excuse is never running it - "it would deploy" is not
   evidence, and this repository has already been bitten once by code that was
-  only ever checked statically.
+  only ever checked statically. **`terraform/app/` is now written and
+  validates, but has never been applied**, which is exactly the state the
+  sentence above warns about. The remaining unknowns are listed in the pull
+  request that added it.
 - **What the deployment costs** (Poland Central, list, from
   `prices.azure.com/api/retail/prices` - the pricing page itself renders the
   rates as `$-`): ACR Basic $0.1666/day with 10 GB included, which is the only
