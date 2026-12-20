@@ -60,6 +60,19 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## Conventions
 
+- **Squash merges only.** Every pull request lands as one commit on `main`,
+  titled `<subject> (#N)` - `gh pr merge <N> --squash --delete-branch`. Never
+  a merge commit, never a rebase merge. `main` is then a readable list of
+  changes rather than a graph, and each entry reverts cleanly on its own.
+  Write the squash message yourself when the branch has several commits: the
+  default concatenates them and reads badly.
+  Two consequences to keep in mind. A squash gives the commit a **new SHA**, so
+  a branch stacked on another's branch will try to replay commits `main`
+  already contains - rebase it with
+  `git rebase --onto origin/main <old-base> <branch>`, not plain
+  `git rebase origin/main`, which conflicted across eight files once. And a
+  local `main` that holds the pre-squash commits cannot fast-forward; reset it
+  to `origin/main` rather than pulling.
 - **The notes are part of the change.** Every pull request updates `CLAUDE.md`
   and `docs/implementation-plan.md` in the same commits as the code, not
   afterwards: a phase that moved, a count that changed, a decision that was
