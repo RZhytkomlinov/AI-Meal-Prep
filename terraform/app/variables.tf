@@ -110,3 +110,46 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "state_resource_group_name" {
+  description = <<-EOT
+    Resource group holding the state storage account - the same values the
+    backend itself gets from backend.hcl. They are repeated as variables
+    because a `terraform_remote_state` data source can interpolate and a
+    backend block cannot; this layer reads the platform layer's state for
+    every endpoint and the managed identity.
+  EOT
+  type        = string
+}
+
+variable "state_storage_account_name" {
+  description = "Storage account holding the tfstate container."
+  type        = string
+}
+
+variable "read_search_state" {
+  description = <<-EOT
+    Whether to read the search layer's state for SEARCH_ENDPOINT.
+
+    This replaces a `fileexists()` guard that worked only while the state was
+    a file on disk. A destroyed search layer still leaves a state blob, with
+    no outputs, and `search_endpoint` then falls back to "" on its own - so
+    the only case needing this flag is a search layer that has never been
+    applied at all, where the blob is absent and the data source would fail.
+    Setting `search_endpoint` directly also skips the read.
+  EOT
+  type        = bool
+  default     = true
+}
+
+variable "manage_acr_pull" {
+  description = <<-EOT
+    Whether this layer creates the AcrPull role assignment for the managed
+    identity. It is the only resource here that requires its applier to be
+    able to create role assignments, which is a meaningfully higher privilege
+    than Contributor. Set it to false to grant AcrPull by hand instead - see
+    the comment on the resource.
+  EOT
+  type        = bool
+  default     = true
+}

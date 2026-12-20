@@ -22,3 +22,19 @@ entra_client_id = ""
 
 # Only needed if the search layer has been destroyed while this one is up.
 # search_endpoint = ""
+
+# Where the platform and search layers' state lives, so this layer can read
+# them. The same two values go in ../backend.hcl for the backend itself; a
+# data source can interpolate, a backend block cannot, so they are written
+# twice.
+state_resource_group_name  = "rg-example"
+state_storage_account_name = "mealplandevab12cd"
+
+# Set to false only if the search layer has NEVER been applied, so its state
+# blob does not exist yet. A destroyed search layer leaves an empty one, which
+# resolves to no endpoint on its own.
+# read_search_state = true
+
+# Set to false if whoever applies this layer should not be able to create role
+# assignments; grant AcrPull by hand instead. See the comment on the resource.
+# manage_acr_pull = true

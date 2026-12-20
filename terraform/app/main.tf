@@ -31,10 +31,14 @@
  */
 
 data "terraform_remote_state" "platform" {
-  backend = "local"
+  backend = "azurerm"
 
   config = {
-    path = "${path.module}/../platform/terraform.tfstate"
+    resource_group_name  = var.state_resource_group_name
+    storage_account_name = var.state_storage_account_name
+    container_name       = "tfstate"
+    key                  = "platform.tfstate"
+    use_azuread_auth     = true
   }
 }
 
@@ -42,12 +46,16 @@ data "terraform_remote_state" "platform" {
 # so it may legitimately be destroyed while this layer is up; the API then
 # starts without retrieval rather than failing to come up at all.
 data "terraform_remote_state" "search" {
-  count = var.search_endpoint == "" && fileexists("${path.module}/../search/terraform.tfstate") ? 1 : 0
+  count = var.search_endpoint == "" && var.read_search_state ? 1 : 0
 
-  backend = "local"
+  backend = "azurerm"
 
   config = {
-    path = "${path.module}/../search/terraform.tfstate"
+    resource_group_name  = var.state_resource_group_name
+    storage_account_name = var.state_storage_account_name
+    container_name       = "tfstate"
+    key                  = "search.tfstate"
+    use_azuread_auth     = true
   }
 }
 
@@ -155,6 +163,24 @@ resource "azurerm_role_assignment" "acr_pull" {
   # The only role assignment in this layer: the others live in `platform/`,
   # where the identity does, so a teardown here does not take them with it.
   # This one has to be here because the registry is.
+  #
+  # It is also the one thing here that makes the deploy workflow's principal
+  # need `Role Based Access Control Administrator` on top of `Contributor` -
+  # creating role assignments is how privilege escalation is done, so handing
+  # CI that power to save one assignment is a poor trade. If you would rather
+  # not, set `manage_acr_pull = false`, and grant it once by hand instead:
+  #
+  #   az role assignment create --assignee <managed_identity_principal_id> \
+  #     --role AcrPull --scope <registry id>
+  #
+  # Note that on this subscription `az role assignment create` fails with
+  # MissingSubscription whatever the arguments; use `az rest` against
+  # Microsoft.Authorization/roleAssignments. The registry is destroyed and
+  # recreated with this layer, so a hand-granted assignment has to be redone
+  # on each bring-up - which is the argument for leaving this at true while
+  # you are applying from a laptop.
+  count = var.manage_acr_pull ? 1 : 0
+
   scope                = azurerm_container_registry.main.id
   role_definition_name = "AcrPull"
   principal_id         = local.platform.managed_identity_principal_id

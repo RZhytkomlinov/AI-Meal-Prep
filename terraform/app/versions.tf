@@ -8,17 +8,18 @@ terraform {
     }
   }
 
-  # Local state, like the other two layers. The `tfstate` container the
-  # platform layer creates is ready whenever a remote backend is worth it:
+  # Remote state, in the platform layer's `tfstate` container - and for this
+  # layer it is a requirement rather than hygiene: the deploy workflow runs
+  # `terraform apply` from GitHub Actions, which cannot read a state file on
+  # somebody's laptop.
   #
-  #   backend "azurerm" {
-  #     resource_group_name  = "<rg>"
-  #     storage_account_name = "<storage account>"
-  #     container_name       = "tfstate"
-  #     key                  = "app.tfstate"
-  #   }
-  #
-  # and run `terraform init -migrate-state`.
+  # `resource_group_name` and `storage_account_name` come from
+  # `-backend-config=../backend.hcl`; see backend.hcl.example.
+  backend "azurerm" {
+    container_name   = "tfstate"
+    key              = "app.tfstate"
+    use_azuread_auth = true
+  }
 }
 
 provider "azurerm" {

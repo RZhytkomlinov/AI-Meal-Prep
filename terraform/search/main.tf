@@ -33,10 +33,14 @@
  */
 
 data "terraform_remote_state" "platform" {
-  backend = "local"
+  backend = "azurerm"
 
   config = {
-    path = "${path.module}/../platform/terraform.tfstate"
+    resource_group_name  = var.state_resource_group_name
+    storage_account_name = var.state_storage_account_name
+    container_name       = "tfstate"
+    key                  = "platform.tfstate"
+    use_azuread_auth     = true
   }
 }
 

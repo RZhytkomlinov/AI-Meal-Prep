@@ -62,6 +62,15 @@ resource "azurerm_storage_account" "main" {
     delete_retention_policy {
       days = 7
     }
+
+    # Soft delete covers a deleted blob; versioning covers an overwritten one,
+    # which is the failure mode that matters now that all three layers keep
+    # their state here. A corrupt or truncated state file is written, not
+    # deleted, and state is the only thing in this project that cannot be
+    # rebuilt from the repository - three resources are adopted, one of them
+    # a free-tier offer that cannot be recreated. The whole history is a few
+    # hundred KB of a 70 KB file.
+    versioning_enabled = true
   }
 
   tags = local.tags
@@ -73,8 +82,10 @@ resource "azurerm_storage_container" "uploads" {
   container_access_type = "private"
 }
 
-# Somewhere for this layer's own state to live once you move off local state;
-# see the commented backend block in versions.tf.
+# Where all three layers keep their state, this one included. Versioning is on
+# so a bad apply or a lost migration can be rolled back to the previous blob:
+# state is the one thing here that cannot be rebuilt from the repository.
+# See the backend block in versions.tf.
 resource "azurerm_storage_container" "tfstate" {
   name                  = "tfstate"
   storage_account_id    = azurerm_storage_account.main.id

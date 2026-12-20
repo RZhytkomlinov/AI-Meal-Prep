@@ -153,6 +153,14 @@ stands; `CLAUDE.md` carries the operational detail.
   Two layers, `terraform/platform/` and `terraform/search/`, both applied;
   `terraform/README.md` explains why they are separate and what belongs in
   `app/`.
+- ~~Remote state.~~ **Done 2026-12-20.** All three layers keep their state in
+  the `tfstate` container on the platform layer's storage account, keyless
+  through `use_azuread_auth`, one key each. This was on nobody's list and
+  turned out to be the thing blocking the deploy job: a workflow cannot read
+  a state file on somebody's laptop. It also ends the single-copy problem -
+  losing local state meant re-importing three adopted resources by hand,
+  including a free-tier SQL offer that is settable only at creation - and
+  gives applies a blob lease, which matters with several git worktrees open.
 - Container Apps and Static Web Apps. **Written, not applied:**
   `terraform/app/` holds the registry, a consumption-only Container Apps
   environment, five apps from one image and the UI's Static Web App, and it
@@ -165,7 +173,11 @@ stands; `CLAUDE.md` carries the operational detail.
   jobs, with no Azure and no secrets. Still to add: build, the eval gate and
   deploy, with an OIDC federated credential so nothing is stored. Deploy goes
   on `workflow_dispatch`, not on push - nothing is meant to stay deployed, so
-  a push-triggered deploy would sit red against a torn-down environment.
+  a push-triggered deploy would sit red against a torn-down environment. The
+  state question is answered; what is left is a federated credential on an app
+  registration and two roles for it, plus a decision on whether CI may create
+  role assignments at all - `app/main.tf` has a `manage_acr_pull` switch so it
+  need not.
 - Per-user rate limiting (not started; it has to key on the Entra `oid`, not
   the IP). ~~Structured JSON logs~~ **done**: `observability/logger.py` emits one
   JSON object per line off a laptop, every line carries a request id from a

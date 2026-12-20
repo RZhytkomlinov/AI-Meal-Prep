@@ -67,3 +67,19 @@ variable "tags" {
   default     = {}
   description = "Extra tags, merged over the defaults."
 }
+
+variable "state_resource_group_name" {
+  type        = string
+  description = <<-EOT
+    Resource group holding the state storage account - the same values the
+    backend itself gets from backend.hcl. They are repeated as variables
+    because a `terraform_remote_state` data source can interpolate and a
+    backend block cannot; this layer reads the platform layer's state to
+    learn its naming and managed identity.
+  EOT
+}
+
+variable "state_storage_account_name" {
+  type        = string
+  description = "Storage account holding the tfstate container."
+}

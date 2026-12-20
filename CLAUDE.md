@@ -160,8 +160,9 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   data-plane role assignment. `terraform/search/` holds Azure AI Search
   alone, because it is the only resource that *can* bill by the hour. A layer
   is a state file, and a state file is the unit you can destroy without
-  `-target` going near the SQL database. The deployment itself gets a third
-  layer, `app/`, when Phase 4 arrives. On `search_sku = "free"` that layer costs nothing, so it is applied
+  `-target` going near the SQL database. The deployment is the third layer,
+  `app/`. All three keep their state in the same blob container, under one key
+  each - a shared container is not a shared state file. On `search_sku = "free"` that layer costs nothing, so it is applied
   once and left up - the apply-before/destroy-after cycle only earns its keep
   on `basic`, which is what the semantic ranker requires.
 - **Everything sits on a free allowance, and two of them are fragile.**
@@ -255,7 +256,10 @@ logs are structured JSON correlated by request id and exported to Application
 Insights. What is left of it is the deployment itself - Container Apps,
 Static Web Apps, the deploy job - plus per-user rate limiting. The `app/`
 layer itself is written and validates; what is left of the deployment is
-applying it and the deploy workflow. Phase 3 has barely
+applying it and the deploy workflow. All three layers now keep their state in
+Blob Storage, which is what the deploy job was blocked on: a workflow cannot
+read a state file on somebody's laptop. What it is blocked on now is only
+access - a federated credential and two roles, neither of which exists yet. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
 prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
@@ -307,6 +311,16 @@ has not changed.
    `/partition_key`, unlike the other containers. Terraform does not create its `agent_memory`
    container (partition key `/prefix`), and nothing calls `remember()` yet.
    Check the `Graph persistence: ...` line at startup.
+   **The live container does not match the config**: it was created with
+   `/user_id`, so `terraform plan` on `platform/` wants to replace it, and a
+   partition key cannot be changed in place. Replacing it is the right call -
+   the code expects `/partition_key` and the container holds nothing yet,
+   because none of this has run - but it is a destroy, so know it is coming.
+   `terraform plan -refresh=false` on `platform/` currently reads
+   **6 to add, 9 to change, 1 to destroy**: that replacement, the five
+   data-plane role assignments the app layer needs, App Insights losing local
+   auth, blob versioning, and the `layer = persistent -> platform` tags left
+   over from the rename. All of it is written and none of it is applied.
 2. ~~`rags/index_schema.py`~~ - **resolved 2026-12-16.** The 12.x spelling
    (upper-case `SearchFieldDataType` members, `retrievable` rather than
    `hidden`) is correct; most documentation online still shows the 11.x
@@ -359,15 +373,29 @@ has not changed.
   the tell. Fix for the session, as administrator:
   `netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4` (restore with
   `35 4`).
-- **The Terraform state lives in the main checkout**, as
-  `terraform/platform/terraform.tfstate` and `terraform/search/terraform.tfstate`
-  with the real `terraform.tfvars` beside each. It is local, gitignored and
-  the only copy there is - losing it means re-importing three adopted
-  resources by hand. `search/main.tf` reads the platform layer's state through
-  a relative path, so the two folders have to stay siblings. It lived in a
-  disposable git worktree until 2026-12-19; do not leave it in one again. The
-  backend block in `platform/versions.tf` is ready to uncomment when a remote
-  backend is worth it, and the `tfstate` container already exists.
+- **The Terraform state is in Azure Blob Storage**, as `platform.tfstate`,
+  `search.tfstate` and `app.tfstate` in the `tfstate` container on
+  `aib2bdevsaas1`, migrated 2026-12-20. Every `init` needs
+  `-backend-config=../backend.hcl` (copy `terraform/backend.hcl.example`,
+  gitignored): `container_name` and `key` are in each `versions.tf` because
+  they identify the layer, while the resource group and account names are not,
+  because they carry `name_suffix` and a backend block cannot interpolate.
+  Authentication is keyless through `use_azuread_auth`, against the
+  `Storage Blob Data Contributor` the platform layer already assigns to
+  `developer_principal_id`. Blob versioning is on, because soft delete covers
+  a deleted blob and the failure that matters is an overwritten one.
+  `search/main.tf` and `app/main.tf` read the platform layer's state through
+  `terraform_remote_state` against the same container - a data source *can*
+  interpolate, so those take `state_resource_group_name` and
+  `state_storage_account_name` as variables, which means the two values are
+  written twice. The layer folders no longer have to be siblings, and renaming
+  one no longer strips its state. The main checkout's old local files are kept
+  as `terraform.tfstate.pre-remote-migration`; delete them once you trust the
+  blobs. **A fresh subscription still has the chicken-and-egg** - the account
+  that holds the state is created by the layer whose state it holds - so start
+  platform with its backend block commented out and migrate once it exists.
+  **Never `terraform destroy` the platform layer**: it would delete the account
+  holding its own state, mid-destroy. Pull the state local first.
 - **`TF_PLUGIN_CACHE_DIR` is set** to `C:\Users\Acer\.terraform.d\plugin-cache`
   and seeded with azurerm 4.81.0, so `terraform init` in a new layer needs no
   network at all - which matters because of the IPv6 problem above, the

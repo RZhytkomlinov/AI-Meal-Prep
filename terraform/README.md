@@ -170,17 +170,53 @@ hash. When CI arrives, add the Linux one before the first pipeline run, or
 terraform -chdir=terraform/platform providers lock -platform=linux_amd64 -platform=windows_amd64
 ```
 
-**Local state.** The platform layer creates a `tfstate` container for when
-you want a remote backend; `platform/versions.tf` has the block to uncomment.
-The search layer stays local on purpose - its state is short-lived by design,
-and only `search/main.tf` reads the platform layer's state, through
-`terraform_remote_state` with a relative path.
+**All three layers keep their state in Azure Blob Storage**, in the `tfstate`
+container the platform layer creates, under `platform.tfstate`,
+`search.tfstate` and `app.tfstate`. Every `init` needs the partial backend
+configuration:
 
-Because that state is local and gitignored, **renaming a layer folder does not
-move the state with it.** Whoever holds `terraform.tfstate` and
-`terraform.tfvars` has to move them into the new folder by hand. Terraform in
-an empty folder will cheerfully plan to create everything from scratch,
-including the three adopted resources it must never recreate.
+```powershell
+cp terraform/backend.hcl.example terraform/backend.hcl   # then fill it in
+terraform -chdir=terraform/platform init -backend-config=../backend.hcl
+terraform -chdir=terraform/search   init -backend-config=../backend.hcl
+terraform -chdir=terraform/app      init -backend-config=../backend.hcl
+```
+
+`container_name` and `key` are in each `versions.tf` because they identify the
+layer. `resource_group_name` and `storage_account_name` are not, because they
+carry `name_suffix` - a per-deployment value everywhere else in this repo -
+and a backend block cannot interpolate. Neither is a secret: they name the
+account, they do not authenticate to it. Authentication is keyless, through
+`use_azuread_auth` against the `Storage Blob Data Contributor` role the
+platform layer already assigns to `developer_principal_id`.
+
+The `terraform_remote_state` data sources in `search/` and `app/` read the
+same blobs, and they *can* interpolate - so they take
+`state_resource_group_name` and `state_storage_account_name` as variables.
+The two values are therefore written twice, once in `backend.hcl` and once in
+each layer's tfvars. That is the price of a backend block being static.
+
+Three reasons this stopped being local state:
+
+- **One copy, no backup.** Losing it meant re-importing the resource group,
+  the SQL server and database, and the OpenAI account and its deployments by
+  hand - and the SQL free-tier offer is settable only at creation.
+- **No locking.** The blob is leased for the duration of an operation, so two
+  applies cannot interleave. With several git worktrees open on this
+  repository that was not a theoretical concern.
+- **CI cannot read a laptop.** The deploy workflow runs `terraform apply` from
+  GitHub Actions, which is the thing that made this urgent rather than tidy.
+
+Blob versioning is on for the account, because soft delete covers a *deleted*
+blob and the failure that matters is an *overwritten* one.
+
+The old warning that renaming a layer folder stripped its state no longer
+applies: state is addressed by a key in a container, not by a path on disk.
+A fresh subscription still has the chicken-and-egg - the account that holds
+the state is created by the layer whose state it holds - so start the platform
+layer with its backend block commented out and run
+`terraform init -migrate-state -backend-config=../backend.hcl` once the
+account exists.
 
 ## `app/` - the deployment
 
@@ -233,11 +269,23 @@ its id.
 
 ## Not here yet
 
-The GitHub Actions deploy workflow with OIDC federation. It wants a federated
-credential on an app registration and a role assignment for it, neither of
-which exists yet, and the deploy job then has the state question to answer:
-this layer's state is local, so a workflow cannot `terraform apply` it. Either
-the app layer moves to the `azurerm` backend - the `tfstate` container is
-already there for it - or the workflow builds, pushes and runs
-`az containerapp update`, and Terraform reconciles the tag on the next apply.
-The first is cleaner; the second needs nothing to exist first.
+The GitHub Actions deploy workflow with OIDC federation. The state question
+it used to carry is answered - every layer is on the `azurerm` backend, so a
+workflow can `terraform apply` - and what is left is access:
+
+- A **federated credential** on an app registration, subject
+  `repo:<owner>/<repo>:ref:refs/heads/main`, so the workflow authenticates
+  with no stored secret. The workflow then sets `ARM_USE_OIDC=true` and passes
+  the client, tenant and subscription ids as plain variables, along with
+  `resource_group_name` and `storage_account_name` via `-backend-config`.
+- **Roles for that principal**: `Storage Blob Data Contributor` on the state
+  account, and `Contributor` on the resource group. The sharp edge is
+  `azurerm_role_assignment.acr_pull` in this layer, which additionally needs
+  `Role Based Access Control Administrator`. Granting CI the power to create
+  role assignments to save one assignment is a poor trade; assigning AcrPull
+  once by hand and dropping it from Terraform is the better one, and the
+  commented alternative is in `app/main.tf`.
+
+Neither the app registration nor the credential exists yet, and they are
+created outside Terraform for the same reason the UI's app registration is:
+this setup deliberately does not grant itself Graph permissions.
