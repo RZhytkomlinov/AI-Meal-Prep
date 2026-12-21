@@ -319,18 +319,24 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 ## State of play
 
 Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
-Phase 4 is about two thirds done: both Terraform layers are written and
-applied, CI runs lint, types and tests on every push and pull request, and
-logs are structured JSON correlated by request id and exported to Application
-Insights. What is left of it is the deployment itself - Container Apps,
-Static Web Apps, the deploy job - plus per-user rate limiting. The `app/`
-layer itself is written and validates, and the deploy workflow is now written
-too. All three layers keep their state in Blob Storage, which is what the
-deploy job was blocked on: a workflow cannot read a state file on somebody's
-laptop. Access is written as well - a user-assigned identity with two
-federated credentials and three role assignments, in `platform/`. That apply **has now been run** (2026-12-21), so
-`app/` plans for the first time - 9 to add, 0 to change, 0 to destroy -
-and the pipeline can take it from here. Phase 3 has barely
+**Phase 4 is one `apply` from done.** `platform/` and `search/` are applied;
+all three layers keep their state in Blob Storage; CI runs lint, types and
+tests on every push and pull request; logs are structured JSON correlated by
+request id and exported to Application Insights; and the deploy workflow
+exists and has run green, authenticating by OIDC with no stored credential,
+reading both remote states and planning all nine app resources.
+
+**What has never run is `terraform apply` on `app/`** - no Container App,
+no registry, no Static Web App has ever existed. Everything needed for it is
+in place: the identity, its roles, the GitHub variables, the secret. Run it
+from the Actions tab, `Deploy` -> `action: apply`. Two things will want
+attention straight after: the Static Web App's origin has to be added by hand
+to the frontend app registration's SPA redirect URIs before sign-in works
+(Terraform holds no Graph permissions), and the UI has to be rebuilt from
+`terraform -chdir=terraform/app output -raw ui_env_fragment`.
+
+The only other thing left in Phase 4 is per-user rate limiting, keyed on the
+Entra `oid` rather than the IP. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
 prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
@@ -609,14 +615,19 @@ has not changed.
   Detection rule. Created because browsing models in the portal demands a
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
-- `origin` is the GitHub repo and `main` is pushed and in sync. Six pull
-  requests have merged: #1 settings injection and the `ExternalServices`
-  composition root, #2 both Terraform layers applied plus the eval numbers and
-  Azure OpenAI auth, #3 mypy clean and the notes made true, #4 the retrieval
-  scope taken off the model, #5 CI, #6 the Terraform layers renamed. Branch
-  from a freshly fetched `origin/main`. (The old warning about a local `main`
-  five squashed commits behind no longer applies: it was reset to
-  `origin/main`, so a pull is now an ordinary fast-forward.)
+- `origin` is the GitHub repo, **public**, and `main` is pushed and in sync.
+  Eleven pull requests have merged: #1 settings injection and the
+  `ExternalServices` composition root, #2 both Terraform layers applied plus
+  the eval numbers and Azure OpenAI auth, #3 mypy clean and the notes made
+  true, #4 the retrieval scope taken off the model, #5 CI, #6 the Terraform
+  layers renamed, #7 the notes made true again, #8 JSON logs and App
+  Insights, #9 the Phase 5 plan, #10 the app layer and remote state, #11 the
+  deploy identity and the platform apply. #12 - the OIDC subject and the UI's
+  app registration - is open. Branch from a freshly fetched `origin/main`;
+  merges are squashes, so see the convention above before stacking anything.
+  Because the repository is public, nothing private belongs in it: the
+  job-application notes live in `.claude/rules/personal/`, which is
+  gitignored and absent from `origin/main` - keep it that way.
 - The MCP internal token is a shared secret, not a per-user credential, so the
   tool servers belong on the API's own network, never the open internet.
 - ~~`api/api.zip`~~ deleted 2026-12-19. Worth knowing why it mattered: it

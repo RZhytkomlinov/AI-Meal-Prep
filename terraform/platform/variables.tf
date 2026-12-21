@@ -323,8 +323,17 @@ variable "github_subject_prefix" {
   type        = string
   default     = ""
 
+  # A prefix holds exactly one colon, the one after "repo". Checking only
+  # `startswith("repo:")` would admit the mistake the message warns about:
+  # the whole subject out of an AADSTS700213 error passes that test, and the
+  # credential then ends up with `:ref:refs/heads/main` on it twice - which
+  # fails with the same error as before, so it reads as "the fix did not
+  # work" rather than "it was applied twice".
   validation {
-    condition     = var.github_subject_prefix == "" || startswith(var.github_subject_prefix, "repo:")
-    error_message = "Must start with \"repo:\" - paste sub_claim_prefix verbatim, without a trailing :ref:... segment."
+    condition = var.github_subject_prefix == "" || (
+      startswith(var.github_subject_prefix, "repo:")
+      && length(split(":", var.github_subject_prefix)) == 2
+    )
+    error_message = "Must be exactly the prefix, e.g. \"repo:owner@123/name@456\" - no :ref:..., :environment:... or :pull_request segment on the end."
   }
 }
