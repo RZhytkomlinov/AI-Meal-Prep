@@ -166,9 +166,11 @@ stands; `CLAUDE.md` carries the operational detail.
   environment, five apps from one image and the UI's Static Web App, and it
   validates. The API is external and scales to zero, the three MCP servers are
   internal-only because their token is a shared secret, and the worker holds
-  one replica. Still to do: the first apply of `platform/`, which needs the
-  IPv6 workaround in `CLAUDE.md`. The app layer's own first apply is the
-  deploy workflow's, which is the better evidence anyway.
+  one replica. `platform/` **is applied** (2026-12-21) and `app/` plans clean
+  against live Azure - 9 to add, 0 to change, 0 to destroy. Still to do: the
+  app layer's own first apply, which is deliberately the deploy workflow's
+  rather than a laptop's, that being the better evidence and free of the IPv6
+  problem. Nothing in `app/` has ever existed in Azure.
 - GitHub Actions. **Half done:** `.github/workflows/ci.yml` runs lint, types
   and tests on every push to `main` and every pull request, in three parallel
   jobs, with no Azure and no secrets. `.github/workflows/deploy.yml` is now
@@ -182,6 +184,13 @@ stands; `CLAUDE.md` carries the operational detail.
   Control Administrator` on the resource group so the app layer can create its
   own AcrPull assignment, and setting it false pairs with `manage_acr_pull =
   false` and that one assignment made by hand.
+
+  **Proven, not just written** (2026-12-21): a plan-only dispatch ran green -
+  OIDC login against the managed identity, the blob backend configured
+  keylessly, both remote states read and nine resources planned. The subject
+  needed correcting first: GitHub sends an immutable, id-bearing subject by
+  default, and a credential written against the documented
+  `repo:<owner>/<name>` form fails only at run time, with AADSTS700213.
 
   The ordering is the part that was not obvious. The deploy identity lives in
   the layer it would have to apply, and `app/` cannot plan at all until

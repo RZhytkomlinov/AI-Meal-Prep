@@ -53,7 +53,7 @@ output "ui_env_fragment" {
   EOT
   value       = <<-EOT
     VITE_API_BASE_URL=https://${azurerm_container_app.api.ingress[0].fqdn}
-    VITE_AZURE_CLIENT_ID=${var.entra_client_id}
+    VITE_AZURE_CLIENT_ID=${local.ui_client_id}
     VITE_AZURE_TENANT_ID=${var.entra_tenant_id}
     VITE_AZURE_REDIRECT_URI=https://${azurerm_static_web_app.ui.default_host_name}
     VITE_API_SCOPE=${local.ui_api_scope}

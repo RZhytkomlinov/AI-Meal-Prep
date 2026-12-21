@@ -302,3 +302,38 @@ variable "deploy_can_assign_roles" {
   type        = bool
   default     = true
 }
+
+variable "github_subject_prefix" {
+  description = <<-EOT
+    The exact subject prefix GitHub puts in its OIDC tokens for this
+    repository. Leave blank for the legacy `repo:<owner>/<name>` form; set it
+    where the repository has immutable subject claims enabled, which is the
+    default for new repositories and makes the subject carry numeric ids:
+    `repo:<owner>@<owner_id>/<name>@<repo_id>`.
+
+    Do not assemble it by hand - read it from the repository itself:
+
+      gh api repos/<owner>/<name>/actions/oidc/customization/sub \
+        --jq .sub_claim_prefix
+
+    Getting this wrong fails at run time, not at apply time, with
+    AADSTS700213 naming the subject that was actually presented - which is
+    the quickest way to the right value if you are already stuck.
+  EOT
+  type        = string
+  default     = ""
+
+  # A prefix holds exactly one colon, the one after "repo". Checking only
+  # `startswith("repo:")` would admit the mistake the message warns about:
+  # the whole subject out of an AADSTS700213 error passes that test, and the
+  # credential then ends up with `:ref:refs/heads/main` on it twice - which
+  # fails with the same error as before, so it reads as "the fix did not
+  # work" rather than "it was applied twice".
+  validation {
+    condition = var.github_subject_prefix == "" || (
+      startswith(var.github_subject_prefix, "repo:")
+      && length(split(":", var.github_subject_prefix)) == 2
+    )
+    error_message = "Must be exactly the prefix, e.g. \"repo:owner@123/name@456\" - no :ref:..., :environment:... or :pull_request segment on the end."
+  }
+}

@@ -497,6 +497,31 @@ resource "azurerm_user_assigned_identity" "deploy" {
   tags                = local.tags
 }
 
+# GitHub presents a SUBJECT, and it is not necessarily the documented
+# `repo:<owner>/<name>:...`. This repository has immutable subject claims
+# enabled - the default for new repositories - so the real subject carries
+# the numeric owner and repository ids:
+#
+#   repo:RZhytkomlinov@72506889/AI-Meal-Prep@1489983479:ref:refs/heads/main
+#
+# which is the better form to match, not a quirk to work around. A name-based
+# subject is matched by any repository that later holds that name, including
+# one deleted and recreated by someone else; the id-based one is not, and it
+# survives a rename. That is exactly the guarantee `github_repository`'s
+# description claims, so this is the spelling that makes the claim true.
+#
+# Read the exact prefix from the repository rather than assembling it:
+#   gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix
+# An empty `github_subject_prefix` falls back to the legacy name-based form,
+# which is still what a repository with `use_immutable_subject: false` sends.
+locals {
+  github_subject_prefix = (
+    var.github_subject_prefix != ""
+    ? var.github_subject_prefix
+    : "repo:${var.github_repository}"
+  )
+}
+
 # One credential per subject, because GitHub's subject is not a pattern.
 # `ref:refs/heads/main` covers a workflow_dispatch run on main, which is where
 # the deploy workflow is pinned; `environment:production` covers the same
@@ -511,7 +536,7 @@ resource "azurerm_federated_identity_credential" "deploy_main" {
   user_assigned_identity_id = azurerm_user_assigned_identity.deploy.id
   audience                  = ["api://AzureADTokenExchange"]
   issuer                    = "https://token.actions.githubusercontent.com"
-  subject                   = "repo:${var.github_repository}:ref:refs/heads/main"
+  subject                   = "${local.github_subject_prefix}:ref:refs/heads/main"
 }
 
 resource "azurerm_federated_identity_credential" "deploy_environment" {
@@ -522,7 +547,7 @@ resource "azurerm_federated_identity_credential" "deploy_environment" {
   user_assigned_identity_id = azurerm_user_assigned_identity.deploy.id
   audience                  = ["api://AzureADTokenExchange"]
   issuer                    = "https://token.actions.githubusercontent.com"
-  subject                   = "repo:${var.github_repository}:environment:production"
+  subject                   = "${local.github_subject_prefix}:environment:production"
 }
 
 # Contributor over the one resource group, because the app layer creates the

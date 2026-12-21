@@ -33,3 +33,10 @@ github_repository = "owner/name"
 # lets the app layer create its own AcrPull assignment; false is tighter and
 # needs manage_acr_pull = false there plus that assignment made by hand.
 # deploy_can_assign_roles = true
+
+# The exact OIDC subject prefix GitHub sends for this repository. Blank uses
+# the legacy repo:<owner>/<name> form; set it where immutable subject claims
+# are on (the default for new repositories), which adds numeric ids. Read it,
+# never assemble it:
+#   gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix
+# github_subject_prefix = "repo:owner@123/name@456"

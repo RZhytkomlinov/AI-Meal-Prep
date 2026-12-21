@@ -78,11 +78,20 @@ locals {
 
   image = "${azurerm_container_registry.main.login_server}/${var.image_repository}:${var.image_tag}"
 
+  # The UI signs in as its own registration where there is one; the API's id
+  # is the fallback for the single-registration setup. The deploy workflow
+  # requires the value anyway, so that an unset variable cannot pass for a
+  # deliberate choice.
+  ui_client_id = (
+    var.entra_ui_client_id != "" ? var.entra_ui_client_id : var.entra_client_id
+  )
+
   # Explicit scope, else the conventional one derived from the client id, else
   # blank - a conditional rather than `coalesce`, which errors when every
   # argument is empty instead of returning "". Blank is a legitimate state
   # here: entra_client_id defaults to "" and the UI then reports the missing
-  # scope itself.
+  # scope itself. Derived from entra_client_id, not ui_client_id: the scope
+  # belongs to the API's registration, which is the one that exposes it.
   ui_api_scope = (
     var.entra_api_scope != ""
     ? var.entra_api_scope

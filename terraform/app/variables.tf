@@ -52,6 +52,24 @@ variable "entra_client_id" {
   default     = ""
 }
 
+variable "entra_ui_client_id" {
+  description = <<-EOT
+    The app registration the UI signs in AS, where that is a different one
+    from the API. Blank means they are the same registration, which is the
+    simple setup; this project has two - an API registration exposing
+    `access_as_user` and holding no redirect URIs, and a frontend
+    registration holding the SPA redirect URIs and exposing nothing.
+
+    Emitting the API's id here is the failure worth naming: the UI then asks
+    Entra to sign it in as a registration with no SPA redirect URI, and gets
+    AADSTS50011 with a message about redirect URIs that says nothing about
+    client ids. `entra_client_id` stays the API's, because it is what the API
+    validates its tokens' audience against and what the scope is derived from.
+  EOT
+  type        = string
+  default     = ""
+}
+
 variable "entra_api_scope" {
   description = <<-EOT
     The API's own scope, as exposed under "Expose an API" on the backend app

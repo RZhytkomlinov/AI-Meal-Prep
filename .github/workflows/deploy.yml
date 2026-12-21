@@ -95,14 +95,26 @@ jobs:
         env:
           ENTRA_TENANT_ID: ${{ vars.ENTRA_TENANT_ID }}
           ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID }}
+          ENTRA_UI_CLIENT_ID: ${{ vars.ENTRA_UI_CLIENT_ID }}
         run: |
           missing=""
           if [ -z "$ENTRA_TENANT_ID" ]; then missing="$missing ENTRA_TENANT_ID"; fi
           if [ -z "$ENTRA_CLIENT_ID" ]; then missing="$missing ENTRA_CLIENT_ID"; fi
+          # Required even though Terraform treats blank as "one registration
+          # does both jobs". An unset variable and a deliberate choice look
+          # identical to that fallback, and getting it wrong is silent: the UI
+          # would be handed the API's client id and fail AADSTS50011, which
+          # names redirect URIs and never mentions a client id. Somebody who
+          # really has one registration sets this equal to ENTRA_CLIENT_ID and
+          # has then said so on purpose.
+          if [ -z "$ENTRA_UI_CLIENT_ID" ]; then missing="$missing ENTRA_UI_CLIENT_ID"; fi
           if [ -n "$missing" ]; then
             echo "::error::Unset repository variables:$missing - the API would"
             echo "::error::return 401 for every request. Set them with"
             echo "::error::'gh variable set <name>', or run action: plan instead."
+            echo "::error::ENTRA_UI_CLIENT_ID is the registration the UI signs"
+            echo "::error::in AS. Set it equal to ENTRA_CLIENT_ID if one"
+            echo "::error::registration does both."
             exit 1
           fi
           echo "Entra configuration present."
@@ -145,6 +157,7 @@ jobs:
           mcp_internal_token         = "${{ secrets.MCP_INTERNAL_TOKEN }}"
           entra_tenant_id            = "${{ vars.ENTRA_TENANT_ID }}"
           entra_client_id            = "${{ vars.ENTRA_CLIENT_ID }}"
+          entra_ui_client_id         = "${{ vars.ENTRA_UI_CLIENT_ID }}"
           image_tag                  = "${{ github.sha }}"
           EOF
           echo "::add-mask::${{ secrets.MCP_INTERNAL_TOKEN }}"
