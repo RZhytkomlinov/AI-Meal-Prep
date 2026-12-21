@@ -183,6 +183,13 @@ stands; `CLAUDE.md` carries the operational detail.
   own AcrPull assignment, and setting it false pairs with `manage_acr_pull =
   false` and that one assignment made by hand.
 
+  **Proven, not just written** (2026-12-21): a plan-only dispatch ran green -
+  OIDC login against the managed identity, the blob backend configured
+  keylessly, both remote states read and nine resources planned. The subject
+  needed correcting first: GitHub sends an immutable, id-bearing subject by
+  default, and a credential written against the documented
+  `repo:<owner>/<name>` form fails only at run time, with AADSTS700213.
+
   The ordering is the part that was not obvious. The deploy identity lives in
   the layer it would have to apply, and `app/` cannot plan at all until
   `platform/` is applied - nine of the seventeen platform outputs it reads are

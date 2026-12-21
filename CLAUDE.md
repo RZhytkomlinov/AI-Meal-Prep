@@ -457,6 +457,20 @@ has not changed.
   pushed, and the apps cannot be created until the image is there - so the
   workflow applies `-target=azurerm_container_registry.main`, pushes, then
   applies the rest; on later runs the targeted step is a no-op.
+  **The subject GitHub sends is not the one the documentation shows.** This
+  repository has immutable subject claims on - the default for new
+  repositories - so the assertion carries numeric ids:
+  `repo:RZhytkomlinov@72506889/AI-Meal-Prep@1489983479:ref:refs/heads/main`.
+  A credential written against `repo:<owner>/<name>:...` fails at run time,
+  never at apply time, with `AADSTS700213` quoting the subject that was
+  actually presented - which is the fastest route to the right value. Matching
+  the id-based form is the better outcome anyway: a name-based subject is also
+  matched by whatever repository later holds that name, including one deleted
+  and recreated by somebody else, while the id-based one survives a rename and
+  nothing else can wear it. Read the prefix, never assemble it:
+  `gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq
+  .sub_claim_prefix`, into `github_subject_prefix`; blank keeps the legacy
+  form for a repository with `use_immutable_subject: false`.
   Two traps in that workflow, both found by reviewing it rather than running
   it. `defaults.run.working-directory` applies to **every** run step, so a
   guard placed above `actions/checkout` dies on a directory that does not
@@ -530,6 +544,10 @@ has not changed.
   entirely. A `workflow_dispatch` workflow can only be triggered once it is on
   the **default branch**, so the workflow has to merge before it can run even
   a plan - the API answers a dispatch against any other ref with a flat 404.
+  **That first plan has now run green** (2026-12-21, run 50823834952): OIDC
+  login, a keyless blob backend, both remote states read, and all nine app
+  resources planned, with no credential stored anywhere. What has still never
+  run is an `apply`.
 - **What the deployment costs** (Poland Central, list, from
   `prices.azure.com/api/retail/prices` - the pricing page itself renders the
   rates as `$-`): ACR Basic $0.1666/day with 10 GB included, which is the only
