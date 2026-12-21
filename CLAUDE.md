@@ -681,9 +681,23 @@ has not changed.
   The documented cost is parent-child relationships: isolated providers still
   share OTel *context*, so a span whose parent lives in the other provider can
   appear orphaned. That is accepted, because the join between the two systems
-  is not the span tree - it is the request id. `trace_id_for` runs it through
-  `Langfuse.create_trace_id(seed=...)`, so one id names both a log line in App
-  Insights and a trace in Langfuse.
+  is identity on the observation, not the span tree: `trace_metadata` sets
+  `langfuse_user_id` and `langfuse_session_id`, which come back as queryable
+  `userId` and `sessionId`.
+  **Do not pin the trace id to the request id.** `CallbackHandler` accepts
+  `trace_context={"trace_id": ...}` and it is the obvious thing to reach for,
+  but the SDK *already* groups a run with the `interrupt()` resume that
+  finishes it, keyed on `metadata["thread_id"]` - which `ensure_config` copies
+  out of `configurable`, and only when metadata does not already hold that
+  key. A run and its resume arrive on two different requests with two
+  different request ids, so seeding the trace id from the request id would
+  split them and break the human-in-the-loop view. An earlier draft of this
+  work did exactly that in its notes while not wiring it at all, which is how
+  it was caught.
+  The request id is attached as plain trace metadata instead. Be aware that
+  **Langfuse v4's public API returns no observation metadata**: the list
+  endpoint omits the field and the single-observation endpoints answer 404 and
+  410, so the request id is readable in the UI but not queryable.
   It is off without `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, so tests,
   compose and `uvicorn --reload` need no account and touch no network, and a
   failed setup logs and carries on. The handler is attached in `_run_config`
@@ -694,12 +708,16 @@ has not changed.
   /api/public/traces` and `/api/public/observations` both answer **410**, and
   `/api/public/v2/observations` is the one that works - worth knowing, because
   a 410 reads like a broken integration when it is a retired endpoint.
-  Still to do: grouping a `/agent/run` that interrupts with the
-  `/agent/resume` that finishes it into one trace (it needs a wrapping span
-  with `trace_context`, which is awkward around `astream`'s async generator),
-  propagating context across the MCP hop so tool calls nest, and giving the
-  deployed app the secret - `terraform/app/` has no Langfuse variable yet, so
-  tracing is off in Azure.
+  The worker traces too: `rags/extraction.py` asks the model for recipe
+  metadata on every ingested document, so without `configure_tracing` in
+  `rags.worker` those were the one set of LLM calls with no cost attached.
+  Still to do: propagating context across the MCP hop so tool calls nest, and
+  giving the deployed app the secret - `terraform/app/` has no Langfuse
+  variable yet, so tracing is off in Azure. Note also that Langfuse could not
+  parse the model name off a fake chat model in testing; with
+  `AzureChatOpenAI` it reads it from the `model` argument, which
+  `config/llm.py` supplies only because the deployment happens to be named
+  `gpt-4o`.
 - Previously, no LLM tracing at all. The
   Foundry-versus-Langfuse question was open - `docs/implementation-plan.md`
   says Foundry into App Insights, which a later decision reversed. The costs

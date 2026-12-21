@@ -9,7 +9,10 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
 from config.settings import Settings
+from models.user import User
 from observability import tracing
+from observability.request_metadata import UNSET
+from routers import agent as agent_router
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +39,6 @@ def test_tracing_is_off_without_keys() -> None:
     assert tracing.configure_tracing(Settings()) is False
     assert tracing.tracing_enabled() is False
     assert tracing.callback_handler() is None
-    assert tracing.trace_id_for("req-1") is None
 
 
 def test_a_public_key_alone_is_not_configured() -> None:
@@ -81,6 +83,56 @@ def test_a_failed_setup_does_not_take_the_process_down(monkeypatch: Any) -> None
 
 
 def test_trace_metadata_carries_the_entra_subject() -> None:
-    meta = tracing.trace_metadata(user_id="entra-sub-123", session_id="1:week")
+    meta = tracing.trace_metadata(user_id="entra-sub-123", session_id="1:week", request_id="req-7")
     assert meta["langfuse_user_id"] == "entra-sub-123"
     assert meta["langfuse_session_id"] == "1:week"
+    # The join to Application Insights: searching Langfuse for the id in a log
+    # line has to find the trace behind it.
+    assert meta["request_id"] == "req-7"
+
+
+def test_trace_metadata_never_carries_a_thread_id() -> None:
+    """``ensure_config`` copies ``thread_id`` out of ``configurable`` only when
+    metadata does not already hold it, and the SDK keys its LangGraph resume
+    grouping on exactly that. Putting one here would silently split a run from
+    the ``interrupt()`` resume that finishes it.
+    """
+    meta = tracing.trace_metadata(user_id="u", session_id="1:week", request_id="r")
+    assert "thread_id" not in meta
+
+
+def test_an_absent_request_id_is_not_stored() -> None:
+    meta = tracing.trace_metadata(user_id="u", session_id="1:week")
+    assert "request_id" not in meta
+
+
+def test_run_config_has_no_tracing_keys_when_tracing_is_off() -> None:
+    config = agent_router._run_config(User(id=7, sub="entra-sub-7"), "week", None)
+    assert "callbacks" not in config
+    assert "metadata" not in config
+    assert config["configurable"]["thread_id"] == "7:week"
+
+
+def test_run_config_attaches_the_handler_and_the_identity(monkeypatch: Any) -> None:
+    """The wiring the whole feature rests on: without this, nothing is traced."""
+    sentinel = object()
+    monkeypatch.setattr(agent_router, "callback_handler", lambda: sentinel)
+    monkeypatch.setattr(agent_router, "current_request_id", lambda: "req-42")
+
+    config = agent_router._run_config(User(id=7, sub="entra-sub-7"), "week", None)
+
+    assert config["callbacks"] == [sentinel]
+    metadata = config["metadata"]
+    assert metadata["langfuse_user_id"] == "entra-sub-7", "identity must be the Entra subject"
+    assert metadata["langfuse_session_id"] == "7:week"
+    assert metadata["request_id"] == "req-42"
+    assert "thread_id" not in metadata
+
+
+def test_the_request_id_placeholder_is_not_stored(monkeypatch: Any) -> None:
+    monkeypatch.setattr(agent_router, "callback_handler", lambda: object())
+    monkeypatch.setattr(agent_router, "current_request_id", lambda: UNSET)
+
+    config = agent_router._run_config(User(id=1, sub="s"), "week", None)
+
+    assert "request_id" not in config["metadata"]

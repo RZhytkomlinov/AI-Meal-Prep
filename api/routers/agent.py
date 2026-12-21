@@ -43,6 +43,7 @@ from dependencies.recipe_deps import get_recipe_retriever
 from dependencies.service_deps import get_agent_context_repo
 from models.user import User
 from observability.logger import logger
+from observability.request_metadata import UNSET, current_request_id
 from observability.tracing import callback_handler, trace_metadata
 from rags.retriever import RecipeRetriever
 from schemas.agent import PendingReview, ResumeRequest, RunRequest, RunResponse
@@ -98,8 +99,13 @@ def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> Runn
         # `sub` is the Entra subject: the identity that survives a database
         # rebuild, unlike the SQL row id, and the one an allergen incident
         # would be traced back through.
+        request_id = current_request_id()
         config["metadata"] = trace_metadata(
-            user_id=user.sub, session_id=_thread_id(user, session_id)
+            user_id=user.sub,
+            session_id=_thread_id(user, session_id),
+            # The join to Application Insights. UNSET is the "-" placeholder a
+            # line gets outside a request, which is not worth storing.
+            request_id="" if request_id == UNSET else request_id,
         )
 
     return config
