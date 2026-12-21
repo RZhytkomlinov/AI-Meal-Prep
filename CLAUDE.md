@@ -111,6 +111,22 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `AzureADandPersonalMicrosoftAccount`, while the API pins its issuer to one
   tenant - so a personal Microsoft account can sign in and will then be
   rejected, because its tokens carry the MSA tenant in `iss`.
+- **The UI is a sign-in proof, not an application.** `simple_ui/` is 183 lines
+  across four files and renders exactly two states: a "Sign in with Microsoft"
+  button, and "You are logged in" with one line of text and a sign-out button.
+  There is no chat, no profile, no allergy editing and no recipe upload, so
+  `/agent/run`, `/agent/stream`, `/agent/resume`, the rag routes and the
+  `PUT /users/...` routes have no caller anywhere. Its package is still named
+  `msal-sso-app`, which is what it is. Deploying it proves the auth chain end
+  to end and nothing else - worth knowing before promising anybody a demo of
+  the meal planner.
+- **The UI called an endpoint that does not exist.** It fetched `GET /auth`
+  while the API exposes `GET /auth/me`, so sign-in completed and then 404'd,
+  every time. Fixed 2026-12-21. The path had been wrong since before the
+  hostname was made configurable, and the review that found three reasons the
+  deployed UI could not reach the API missed this fourth one: a reviewer
+  checking a URL's host does not automatically check its path. `/auth/me`
+  returns `UserOut` as JSON, so the UI parses it rather than reading text.
 - **The UI's env is `ui_env_fragment`, and the two sides must be compared.**
   Everything `simple_ui/src` reads via `import.meta.env` has to appear in
   `terraform/app/outputs.tf`, and nothing else should. It emitted
