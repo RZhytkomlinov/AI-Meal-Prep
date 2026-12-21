@@ -111,6 +111,30 @@ def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> Runn
     return config
 
 
+def _log_trace(config: RunnableConfig) -> None:
+    """Put Langfuse's trace id into this request's own log line.
+
+    This is the join, and it only works in this direction. Langfuse v4's API
+    returns no observation metadata, so the request id attached there is
+    readable in the UI but not queryable - searching Langfuse for an id out of
+    a log line is not something to build on. Carrying Langfuse's own trace id
+    into a structured log is: the line already holds ``request_id``, so the two
+    ids sit together and the jump is a lookup rather than a search.
+
+    ``last_trace_id`` is only safe to read because the handler is built per run
+    in ``_run_config``; on a shared handler it would race between requests.
+    """
+    callbacks = config.get("callbacks")
+    # `_run_config` always sets a list; the key is typed to allow a
+    # BaseCallbackManager too, which is not iterable.
+    if not isinstance(callbacks, list):
+        return
+    for handler in callbacks:
+        trace_id = getattr(handler, "last_trace_id", None)
+        if trace_id:
+            logger.info("Agent run traced", extra={"langfuse_trace_id": trace_id})
+
+
 async def _initial_state(
     user: User, payload: RunRequest, context_repo: AgentContextRepository, store: BaseStore
 ) -> MealPlanState:
@@ -218,6 +242,8 @@ async def run_agent(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail="The planning run failed"
         ) from None
+    finally:
+        _log_trace(config)
 
     await _persist(user, result, context_repo)
     return _to_response(payload.session_id, result)
@@ -248,6 +274,8 @@ async def resume_agent(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not resume the run"
         ) from None
+    finally:
+        _log_trace(config)
 
     await _persist(user, result, context_repo)
     return _to_response(payload.session_id, result)
@@ -302,6 +330,8 @@ async def stream_agent(
                 "data": json.dumps({"detail": "The planning run failed"}),
             }
             return
+        finally:
+            _log_trace(config)
 
         snapshot = await graph.aget_state(config)
         result = dict(snapshot.values or final)

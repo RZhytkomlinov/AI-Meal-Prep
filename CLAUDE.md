@@ -697,7 +697,15 @@ has not changed.
   The request id is attached as plain trace metadata instead. Be aware that
   **Langfuse v4's public API returns no observation metadata**: the list
   endpoint omits the field and the single-observation endpoints answer 404 and
-  410, so the request id is readable in the UI but not queryable.
+  410, so the request id is readable in the UI but not queryable - which means
+  a log line cannot be used to search Langfuse. **The join therefore runs the
+  other way**: `_log_trace` writes Langfuse's own `last_trace_id` into the
+  request's log line, next to the `request_id` already there, so App Insights
+  gives a trace id to open directly rather than something to search for. It is
+  in a `finally`, because a failed run is the one most worth opening. Reading
+  `last_trace_id` is only safe because the handler is built per run; on a
+  shared one it would race between requests. The three queryable fields are
+  `userId` (the Entra `sub`), `sessionId` (the thread id) and `traceId`.
   It is off without `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, so tests,
   compose and `uvicorn --reload` need no account and touch no network, and a
   failed setup logs and carries on. The handler is attached in `_run_config`

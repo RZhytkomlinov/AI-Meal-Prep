@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any, ClassVar
 
 import pytest
@@ -127,6 +128,32 @@ def test_run_config_attaches_the_handler_and_the_identity(monkeypatch: Any) -> N
     assert metadata["langfuse_session_id"] == "7:week"
     assert metadata["request_id"] == "req-42"
     assert "thread_id" not in metadata
+
+
+def test_the_trace_id_is_logged_so_a_log_line_links_to_its_trace(
+    caplog: Any,
+) -> None:
+    """The only join that works: Langfuse v4 will not let us search its
+    metadata for our request id, so its trace id has to come to the logs.
+    """
+
+    class _Handler:
+        last_trace_id = "11598339c7754e02794fa32e853767c6"
+
+    config: Any = {"callbacks": [_Handler()]}
+    with caplog.at_level(logging.INFO):
+        agent_router._log_trace(config)
+
+    assert any(
+        getattr(r, "langfuse_trace_id", None) == "11598339c7754e02794fa32e853767c6"
+        for r in caplog.records
+    )
+
+
+def test_nothing_is_logged_when_the_run_was_not_traced(caplog: Any) -> None:
+    with caplog.at_level(logging.INFO):
+        agent_router._log_trace({})
+    assert not [r for r in caplog.records if hasattr(r, "langfuse_trace_id")]
 
 
 def test_the_request_id_placeholder_is_not_stored(monkeypatch: Any) -> None:
