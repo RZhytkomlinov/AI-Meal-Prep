@@ -67,13 +67,45 @@ jobs:
       run:
         working-directory: terraform/app
     steps:
+      # Checkout first, and every `run` step after it. `defaults.run` above
+      # sets a working directory inside the repository, which applies to every
+      # run step including a guard - and before the checkout that directory
+      # does not exist, so the runner kills the step on the missing directory
+      # before the shell starts. A guard placed above this line still fails
+      # the job, but never prints the one sentence it exists to print.
+      - uses: actions/checkout@v4
+
       - name: Refuse an unconfirmed destroy
         if: inputs.action == 'destroy' && inputs.confirm_destroy != 'dev'
         run: |
           echo "::error::A destroy needs confirm_destroy set to the environment name."
           exit 1
 
-      - uses: actions/checkout@v4
+      # An unset Actions variable interpolates to an empty string rather than
+      # failing, and `app/` defaults both of these to "" - so without this the
+      # apply is green, the summary prints a URL, and the API rejects every
+      # request with a generic 401. `EntraSettings.tenant_id` falls back to
+      # "common", and `https://login.microsoftonline.com/common/v2.0` is not
+      # an issuer Entra ever puts in a token. A deployment that cannot
+      # authenticate anyone is not evidence of anything, so refuse to build
+      # one. Read through `env` rather than interpolated into the script, for
+      # the same reason the tfvars heredoc is quoted below.
+      - name: Refuse an apply that could not authenticate anyone
+        if: inputs.action == 'apply'
+        env:
+          ENTRA_TENANT_ID: ${{ vars.ENTRA_TENANT_ID }}
+          ENTRA_CLIENT_ID: ${{ vars.ENTRA_CLIENT_ID }}
+        run: |
+          missing=""
+          if [ -z "$ENTRA_TENANT_ID" ]; then missing="$missing ENTRA_TENANT_ID"; fi
+          if [ -z "$ENTRA_CLIENT_ID" ]; then missing="$missing ENTRA_CLIENT_ID"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::Unset repository variables:$missing - the API would"
+            echo "::error::return 401 for every request. Set them with"
+            echo "::error::'gh variable set <name>', or run action: plan instead."
+            exit 1
+          fi
+          echo "Entra configuration present."
 
       - uses: azure/login@v2
         with:
@@ -95,9 +127,17 @@ jobs:
       # Written once and reused, because every Terraform call needs the same
       # five required variables and silently differing values between the plan
       # and the apply is how a pipeline applies something nobody planned.
+      #
+      # The delimiter is QUOTED. GitHub substitutes `${{ ... }}` textually
+      # before the shell ever runs, so with a bare `<<EOF` the shell would
+      # then expand whatever those values happen to contain: a token holding
+      # `$`, a backtick or a backslash would be silently rewritten, deployed
+      # to all five apps, and fail `hmac.compare_digest` at runtime with
+      # nothing in the logs to say so, the secret being masked. Quoting stops
+      # the shell touching the body and leaves the substitution untouched.
       - name: Collect the variables
         run: |
-          cat > ci.auto.tfvars <<EOF
+          cat > ci.auto.tfvars <<'EOF'
           subscription_id            = "${{ vars.AZURE_SUBSCRIPTION_ID }}"
           name_suffix                = "${{ vars.NAME_SUFFIX }}"
           state_resource_group_name  = "${{ vars.TF_STATE_RESOURCE_GROUP }}"

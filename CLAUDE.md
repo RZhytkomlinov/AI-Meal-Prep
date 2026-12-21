@@ -457,6 +457,15 @@ has not changed.
   pushed, and the apps cannot be created until the image is there - so the
   workflow applies `-target=azurerm_container_registry.main`, pushes, then
   applies the rest; on later runs the targeted step is a no-op.
+  Two traps in that workflow, both found by reviewing it rather than running
+  it. `defaults.run.working-directory` applies to **every** run step, so a
+  guard placed above `actions/checkout` dies on a directory that does not
+  exist yet - it still fails the job, but never prints its message; checkout
+  goes first. And a heredoc writing `tfvars` must use a **quoted** delimiter,
+  `<<'EOF'`: Actions substitutes `${{ ... }}` into the script's source text
+  before bash parses it, so a bare `<<EOF` lets the shell expand whatever the
+  values contain - a token holding `$HOME` is silently rewritten, and one
+  holding a backtick executes a command. Demonstrated, not theorised.
 - **The Terraform state is in Azure Blob Storage**, as `platform.tfstate`,
   `search.tfstate` and `app.tfstate` in the `tfstate` container on
   `aib2bdevsaas1`, migrated 2026-12-20. Every `init` needs
