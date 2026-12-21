@@ -306,11 +306,13 @@ applied, CI runs lint, types and tests on every push and pull request, and
 logs are structured JSON correlated by request id and exported to Application
 Insights. What is left of it is the deployment itself - Container Apps,
 Static Web Apps, the deploy job - plus per-user rate limiting. The `app/`
-layer itself is written and validates; what is left of the deployment is
-applying it and the deploy workflow. All three layers now keep their state in
-Blob Storage, which is what the deploy job was blocked on: a workflow cannot
-read a state file on somebody's laptop. What it is blocked on now is only
-access - a federated credential and two roles, neither of which exists yet. Phase 3 has barely
+layer itself is written and validates, and the deploy workflow is now written
+too. All three layers keep their state in Blob Storage, which is what the
+deploy job was blocked on: a workflow cannot read a state file on somebody's
+laptop. Access is written as well - a user-assigned identity with two
+federated credentials and three role assignments, in `platform/`. That apply **has now been run** (2026-12-21), so
+`app/` plans for the first time - 9 to add, 0 to change, 0 to destroy -
+and the pipeline can take it from here. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
 prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
@@ -362,16 +364,15 @@ has not changed.
    `/partition_key`, unlike the other containers. Terraform does not create its `agent_memory`
    container (partition key `/prefix`), and nothing calls `remember()` yet.
    Check the `Graph persistence: ...` line at startup.
-   **The live container does not match the config**: it was created with
-   `/user_id`, so `terraform plan` on `platform/` wants to replace it, and a
-   partition key cannot be changed in place. Replacing it is the right call -
-   the code expects `/partition_key` and the container holds nothing yet,
-   because none of this has run - but it is a destroy, so know it is coming.
-   `terraform plan -refresh=false` on `platform/` currently reads
-   **6 to add, 9 to change, 1 to destroy**: that replacement, the five
-   data-plane role assignments the app layer needs, App Insights losing local
-   auth, blob versioning, and the `layer = persistent -> platform` tags left
-   over from the rename. All of it is written and none of it is applied.
+   ~~The live container does not match the config~~ - **applied 2026-12-21.**
+   It had been created with `/user_id` where the config says
+   `/partition_key`, which cannot be changed in place, so the apply destroyed
+   and recreated it. It held nothing, because none of this has run. That apply
+   cleared the whole backlog in one go - **12 added, 9 changed, 1 destroyed**:
+   the container replacement, the five data-plane role assignments the app
+   layer needs, the deploy identity's six, App Insights losing local auth,
+   blob versioning, and the `layer = persistent -> platform` tags left over
+   from the rename. `platform/` is now clean against its configuration.
 2. ~~`rags/index_schema.py`~~ - **resolved 2026-12-16.** The 12.x spelling
    (upper-case `SearchFieldDataType` members, `retrievable` rather than
    `hidden`) is correct; most documentation online still shows the 11.x
@@ -423,7 +424,48 @@ has not changed.
   `curl -4` versus `curl -6` against that host; a 6/6 against 3/6 split is
   the tell. Fix for the session, as administrator:
   `netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 60 4` (restore with
-  `35 4`).
+  `35 4`). **It needs an elevated shell**, and a plain one fails with
+  "requires elevation" rather than anything about IPv6. Check whether it took
+  with `netsh interface ipv6 show prefixpolicies` - note the plural, where the
+  setter is singular; the singular spelling answers "The following command was
+  not found", which reads like a Windows version difference and is not one.
+  Precedence 35 on `::ffff:0:0/96` is the default, meaning the fix is NOT
+  applied; 60 means it is.
+- **The deploy pipeline authenticates with OIDC, and its first apply cannot
+  be its own.** `platform/` creates `id-deploy-*`, a user-assigned managed
+  identity, with federated credentials for `ref:refs/heads/main` and for
+  `environment:production` - a managed identity rather than an app
+  registration because a federated credential can hang off either, but only
+  the managed identity is an ARM resource, and Graph is exactly what this
+  configuration has no permissions for. Nothing long-lived is stored: the
+  three `AZURE_*` values are GitHub **variables**, not secrets, because a
+  client id names an identity rather than authenticating as one. The single
+  real secret is `MCP_INTERNAL_TOKEN`. Its roles are `Contributor` on the
+  resource group, `Storage Blob Data Contributor` on the state account
+  (control-plane rights over an account are not data-plane rights over its
+  blobs - the same distinction that 403s a subscription Owner on a blob) and,
+  behind `deploy_can_assign_roles`, `Role Based Access Control Administrator`
+  so the app layer can create its own AcrPull assignment. That last one is the
+  grant to weigh: an identity that can assign roles in a group can enlarge
+  itself within it. **The chicken-and-egg is that this identity lives in the
+  layer it would have to apply**, so `platform/` is applied once by a person -
+  and `app/` cannot even *plan* before that, because nine of the seventeen
+  platform outputs it reads do not exist in the applied state yet, and reading
+  a missing output is a hard error rather than a null. After that one apply,
+  the workflow owns `app/`, including its first apply. A first apply is
+  necessarily two-phase - the registry must exist before an image can be
+  pushed, and the apps cannot be created until the image is there - so the
+  workflow applies `-target=azurerm_container_registry.main`, pushes, then
+  applies the rest; on later runs the targeted step is a no-op.
+  Two traps in that workflow, both found by reviewing it rather than running
+  it. `defaults.run.working-directory` applies to **every** run step, so a
+  guard placed above `actions/checkout` dies on a directory that does not
+  exist yet - it still fails the job, but never prints its message; checkout
+  goes first. And a heredoc writing `tfvars` must use a **quoted** delimiter,
+  `<<'EOF'`: Actions substitutes `${{ ... }}` into the script's source text
+  before bash parses it, so a bare `<<EOF` lets the shell expand whatever the
+  values contain - a token holding `$HOME` is silently rewritten, and one
+  holding a backtick executes a command. Demonstrated, not theorised.
 - **The Terraform state is in Azure Blob Storage**, as `platform.tfstate`,
   `search.tfstate` and `app.tfstate` in the `tfstate` container on
   `aib2bdevsaas1`, migrated 2026-12-20. Every `init` needs
@@ -479,10 +521,15 @@ has not changed.
   deploy into a torn-down environment would only ever sit red. The one thing
   this does not excuse is never running it - "it would deploy" is not
   evidence, and this repository has already been bitten once by code that was
-  only ever checked statically. **`terraform/app/` is now written and
-  validates, but has never been applied**, which is exactly the state the
-  sentence above warns about. The remaining unknowns are listed in the pull
-  request that added it.
+  only ever checked statically. **`terraform/app/` now plans clean against
+  live Azure** - 9 to add, 0 to change, 0 to destroy, as of 2026-12-21 - but
+  has still never been applied, which is exactly the state the sentence above
+  warns about. Its first apply is deliberately the deploy workflow's rather
+  than a laptop's: that is the green run in the public Actions history this
+  project offers as evidence, and it sidesteps the IPv6 problem below
+  entirely. A `workflow_dispatch` workflow can only be triggered once it is on
+  the **default branch**, so the workflow has to merge before it can run even
+  a plan - the API answers a dispatch against any other ref with a flat 404.
 - **What the deployment costs** (Poland Central, list, from
   `prices.azure.com/api/retail/prices` - the pricing page itself renders the
   rates as `$-`): ACR Basic $0.1666/day with 10 GB included, which is the only

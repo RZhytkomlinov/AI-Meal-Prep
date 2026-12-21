@@ -275,3 +275,30 @@ variable "sql_backup_redundancy" {
     error_message = "Must be one of Local, Zone, Geo, GeoZone."
   }
 }
+
+variable "github_repository" {
+  description = <<-EOT
+    The repository allowed to authenticate as the deploy identity, as
+    "owner/name". It is the entire security boundary of the federated
+    credential - any workflow on this repository's main branch can assume the
+    identity, and no other repository can - so it is deliberately a required
+    value with no default to typo past.
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "Must be owner/name, e.g. octocat/hello-world - no URL, no trailing .git."
+  }
+}
+
+variable "deploy_can_assign_roles" {
+  description = <<-EOT
+    Whether the deploy identity may assign roles within the resource group.
+    True lets the app layer create the apps' AcrPull assignment itself; false
+    is the tighter grant and requires `manage_acr_pull = false` there, plus
+    that one assignment made by hand.
+  EOT
+  type        = bool
+  default     = true
+}
