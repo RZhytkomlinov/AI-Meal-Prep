@@ -568,10 +568,12 @@ has not changed.
   entirely. A `workflow_dispatch` workflow can only be triggered once it is on
   the **default branch**, so the workflow has to merge before it can run even
   a plan - the API answers a dispatch against any other ref with a flat 404.
-  **That first plan has now run green** (2026-12-21, run 50823834952): OIDC
-  login, a keyless blob backend, both remote states read, and all nine app
-  resources planned, with no credential stored anywhere. What has still never
-  run is an `apply`.
+  **That first plan has now run green** (2026-12-21, run 50823834952, and
+  again as 50830231334 from merged `main`): OIDC login, a keyless blob
+  backend, both remote states read, and all nine app resources planned, with
+  no credential stored anywhere. What has still never run is an `apply`, so
+  no registry, Container App or Static Web App has ever existed - and the
+  first one will start ACR Basic's $0.1666/day, the only standing charge.
 - **What the deployment costs** (Poland Central, list, from
   `prices.azure.com/api/retail/prices` - the pricing page itself renders the
   rates as `$-`): ACR Basic $0.1666/day with 10 GB included, which is the only
@@ -622,8 +624,9 @@ has not changed.
   true, #4 the retrieval scope taken off the model, #5 CI, #6 the Terraform
   layers renamed, #7 the notes made true again, #8 JSON logs and App
   Insights, #9 the Phase 5 plan, #10 the app layer and remote state, #11 the
-  deploy identity and the platform apply. #12 - the OIDC subject and the UI's
-  app registration - is open. Branch from a freshly fetched `origin/main`;
+  deploy identity and the platform apply, #12 the OIDC subject and the UI's
+  app registration. (#13, this one, only brings these notes up to date after
+  #12 merged.) Branch from a freshly fetched `origin/main`;
   merges are squashes, so see the convention above before stacking anything.
   Because the repository is public, nothing private belongs in it: the
   job-application notes live in `.claude/rules/personal/`, which is
