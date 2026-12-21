@@ -83,6 +83,12 @@ locals {
   # argument is empty instead of returning "". Blank is a legitimate state
   # here: entra_client_id defaults to "" and the UI then reports the missing
   # scope itself.
+  # The UI signs in as its own registration where there is one; the API's id
+  # is the fallback for the single-registration setup.
+  ui_client_id = (
+    var.entra_ui_client_id != "" ? var.entra_ui_client_id : var.entra_client_id
+  )
+
   ui_api_scope = (
     var.entra_api_scope != ""
     ? var.entra_api_scope

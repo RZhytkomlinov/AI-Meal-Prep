@@ -145,6 +145,7 @@ jobs:
           mcp_internal_token         = "${{ secrets.MCP_INTERNAL_TOKEN }}"
           entra_tenant_id            = "${{ vars.ENTRA_TENANT_ID }}"
           entra_client_id            = "${{ vars.ENTRA_CLIENT_ID }}"
+          entra_ui_client_id         = "${{ vars.ENTRA_UI_CLIENT_ID }}"
           image_tag                  = "${{ github.sha }}"
           EOF
           echo "::add-mask::${{ secrets.MCP_INTERNAL_TOKEN }}"

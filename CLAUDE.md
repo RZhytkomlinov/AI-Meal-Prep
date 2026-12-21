@@ -93,6 +93,24 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `requires-python = ">=3.11"`: lowering it to 3.12 means relocking, so the
   floor is a compatibility claim that nothing exercises. Treat 3.12 as the
   supported version.
+- **There are two app registrations, and conflating them breaks sign-in.**
+  `AIB2BSaaS` (`c2154bab-...`) is the **API**: it owns
+  `api://c2154bab-.../access_as_user`, holds no redirect URIs, and is what
+  `ENTRA_CLIENT_ID` and `VITE_API_SCOPE` are built from, because it is the
+  audience the API validates against. `AIB2BSaaS Frontend` (`bcd46a71-...`)
+  is the **UI**: it holds the SPA redirect URIs and exposes nothing, and it
+  is what `VITE_AZURE_CLIENT_ID` must be. `ui_env_fragment` emitted the API's
+  id for both until 2026-12-21, which asks Entra to sign the UI in as a
+  registration that has no SPA redirect URI at all - AADSTS50011, whose
+  message is about redirect URIs and says nothing about client ids.
+  `entra_ui_client_id` carries it, blank meaning "one registration does
+  both". Its SPA redirects are still only `http://localhost:3000`; the
+  deployed origin has to be added by hand once the Static Web App exists,
+  Terraform holding no Graph permissions. Note also that the API
+  registration's `signInAudience` is
+  `AzureADandPersonalMicrosoftAccount`, while the API pins its issuer to one
+  tenant - so a personal Microsoft account can sign in and will then be
+  rejected, because its tokens carry the MSA tenant in `iss`.
 - **The UI's env is `ui_env_fragment`, and the two sides must be compared.**
   Everything `simple_ui/src` reads via `import.meta.env` has to appear in
   `terraform/app/outputs.tf`, and nothing else should. It emitted
