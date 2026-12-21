@@ -310,9 +310,9 @@ layer itself is written and validates, and the deploy workflow is now written
 too. All three layers keep their state in Blob Storage, which is what the
 deploy job was blocked on: a workflow cannot read a state file on somebody's
 laptop. Access is written as well - a user-assigned identity with two
-federated credentials and three role assignments, in `platform/`. **So the
-only thing left is one apply**, and it has to be a human's: see the
-bootstrap note below. Phase 3 has barely
+federated credentials and three role assignments, in `platform/`. That apply **has now been run** (2026-12-21), so
+`app/` plans for the first time - 9 to add, 0 to change, 0 to destroy -
+and the pipeline can take it from here. Phase 3 has barely
 started: the deployments are keyless and the retrieval evals are run and
 recorded, leaving tracing, Content Safety, offline agent evals and versioned
 prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
@@ -364,16 +364,15 @@ has not changed.
    `/partition_key`, unlike the other containers. Terraform does not create its `agent_memory`
    container (partition key `/prefix`), and nothing calls `remember()` yet.
    Check the `Graph persistence: ...` line at startup.
-   **The live container does not match the config**: it was created with
-   `/user_id`, so `terraform plan` on `platform/` wants to replace it, and a
-   partition key cannot be changed in place. Replacing it is the right call -
-   the code expects `/partition_key` and the container holds nothing yet,
-   because none of this has run - but it is a destroy, so know it is coming.
-   `terraform plan -refresh=false` on `platform/` currently reads
-   **6 to add, 9 to change, 1 to destroy**: that replacement, the five
-   data-plane role assignments the app layer needs, App Insights losing local
-   auth, blob versioning, and the `layer = persistent -> platform` tags left
-   over from the rename. All of it is written and none of it is applied.
+   ~~The live container does not match the config~~ - **applied 2026-12-21.**
+   It had been created with `/user_id` where the config says
+   `/partition_key`, which cannot be changed in place, so the apply destroyed
+   and recreated it. It held nothing, because none of this has run. That apply
+   cleared the whole backlog in one go - **12 added, 9 changed, 1 destroyed**:
+   the container replacement, the five data-plane role assignments the app
+   layer needs, the deploy identity's six, App Insights losing local auth,
+   blob versioning, and the `layer = persistent -> platform` tags left over
+   from the rename. `platform/` is now clean against its configuration.
 2. ~~`rags/index_schema.py`~~ - **resolved 2026-12-16.** The 12.x spelling
    (upper-case `SearchFieldDataType` members, `retrievable` rather than
    `hidden`) is correct; most documentation online still shows the 11.x
@@ -513,10 +512,15 @@ has not changed.
   deploy into a torn-down environment would only ever sit red. The one thing
   this does not excuse is never running it - "it would deploy" is not
   evidence, and this repository has already been bitten once by code that was
-  only ever checked statically. **`terraform/app/` is now written and
-  validates, but has never been applied**, which is exactly the state the
-  sentence above warns about. The remaining unknowns are listed in the pull
-  request that added it.
+  only ever checked statically. **`terraform/app/` now plans clean against
+  live Azure** - 9 to add, 0 to change, 0 to destroy, as of 2026-12-21 - but
+  has still never been applied, which is exactly the state the sentence above
+  warns about. Its first apply is deliberately the deploy workflow's rather
+  than a laptop's: that is the green run in the public Actions history this
+  project offers as evidence, and it sidesteps the IPv6 problem below
+  entirely. A `workflow_dispatch` workflow can only be triggered once it is on
+  the **default branch**, so the workflow has to merge before it can run even
+  a plan - the API answers a dispatch against any other ref with a flat 404.
 - **What the deployment costs** (Poland Central, list, from
   `prices.azure.com/api/retail/prices` - the pricing page itself renders the
   rates as `$-`): ACR Basic $0.1666/day with 10 GB included, which is the only
