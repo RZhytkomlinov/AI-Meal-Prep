@@ -112,7 +112,12 @@ stands; `CLAUDE.md` carries the operational detail.
 - ~~Chat and embedding deployments, keyless.~~ **Done**, though not in a
   Foundry project: they are on a classic `kind: OpenAI` account, which cannot
   host one. `DefaultAzureCredential` throughout, no keys anywhere.
-- **Tracing. Not started, and the choice of tool is still open.** This plan
+- **Tracing. Langfuse, wired 2026-12-21; decided.** The client, settings,
+  callback hook, tests and a verified smoke trace are in. What is left is
+  grouping an interrupted run with its resume into one trace, propagating
+  context across the MCP hop, and giving the deployed app the secret.
+  `CLAUDE.md` carries the reason the TracerProvider is isolated, which is the
+  part worth reading. The original plan said this instead: this plan
   said `langchain-azure-ai`'s `AzureAIOpenTelemetryTracer` into Application
   Insights, visible in Foundry's Traces view. A later decision reversed that
   in favour of **Langfuse**, because the role this project is aimed at names

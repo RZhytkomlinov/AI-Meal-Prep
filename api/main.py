@@ -17,6 +17,7 @@ from exceptions.handlers import register_error_handlers
 from middleware import RequestMetadataMiddleware
 from observability.logger import configure_logging
 from observability.telemetry import configure_telemetry
+from observability.tracing import configure_tracing
 from routers import agent, auth, health, rag, user
 
 DESCRIPTION = """
@@ -37,6 +38,9 @@ def create_app(settings: Settings) -> FastAPI:
     # After configure_logging: it creates the namespaces this attaches to. A
     # no-op without a connection string, so tests and local runs are unaffected.
     configure_telemetry(settings)
+    # After the Azure distro: it claims the global TracerProvider, and
+    # Langfuse deliberately takes one of its own rather than sharing it.
+    configure_tracing(settings)
     app = FastAPI(
         title="AI Meal Planner API",
         description=DESCRIPTION,

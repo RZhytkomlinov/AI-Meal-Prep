@@ -43,6 +43,7 @@ from dependencies.recipe_deps import get_recipe_retriever
 from dependencies.service_deps import get_agent_context_repo
 from models.user import User
 from observability.logger import logger
+from observability.tracing import callback_handler, trace_metadata
 from rags.retriever import RecipeRetriever
 from schemas.agent import PendingReview, ResumeRequest, RunRequest, RunResponse
 from services.cosmos_service import AgentContextRepository
@@ -74,7 +75,7 @@ def _thread_id(user: User, session_id: str) -> str:
 
 
 def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> RunnableConfig:
-    return {
+    config: RunnableConfig = {
         "configurable": {
             "thread_id": _thread_id(user, session_id),
             "user_id": str(user.id),
@@ -85,6 +86,23 @@ def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> Runn
         # Each node is one model call at most; this bounds a runaway loop.
         "recursion_limit": 25,
     }
+
+    # LLM tracing, when Langfuse is configured. This is the only place a run
+    # config is built, so all three entry points - run, resume and stream -
+    # are covered by adding it here. The handler is per-run rather than a
+    # module-level singleton because `last_trace_id` on a shared handler is
+    # not safe across concurrent requests.
+    handler = callback_handler()
+    if handler is not None:
+        config["callbacks"] = [handler]
+        # `sub` is the Entra subject: the identity that survives a database
+        # rebuild, unlike the SQL row id, and the one an allergen incident
+        # would be traced back through.
+        config["metadata"] = trace_metadata(
+            user_id=user.sub, session_id=_thread_id(user, session_id)
+        )
+
+    return config
 
 
 async def _initial_state(

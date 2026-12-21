@@ -664,9 +664,44 @@ has not changed.
   carries on rather than taking the process down. The distro also
   auto-instruments FastAPI and httpx, which is the OpenTelemetry groundwork
   the tracing decision below will build on whichever way it goes.
-- No *LLM* tracing - no spans per graph node, no tokens or cost per run. With
-  CI and logs in place it is the largest remaining gap, and the
-  Foundry-versus-Langfuse question is still open - `docs/implementation-plan.md`
+- **LLM tracing is Langfuse, and its TracerProvider is deliberately its own.**
+  This is the one thing to understand before touching
+  `observability/tracing.py`. The Langfuse SDK (5.3.0) is built on
+  OpenTelemetry and by default attaches its span processor to the *global*
+  provider - which `configure_azure_monitor` has already claimed, with
+  FastAPI, httpx and SQLAlchemy auto-instrumentation hanging off it. Sharing
+  it fails in both directions at once: every HTTP and database span in the
+  process reaches Langfuse, where **each one is a billable observation**, and
+  every Langfuse span reaches Application Insights, where none of them
+  belong. So the client is constructed with `tracer_provider=TracerProvider()`
+  and that provider is never registered globally.
+  `test_langfuse_never_touches_the_global_tracer_provider` is the regression
+  test, and the smoke run confirmed it against the live SDK rather than only
+  against the docs.
+  The documented cost is parent-child relationships: isolated providers still
+  share OTel *context*, so a span whose parent lives in the other provider can
+  appear orphaned. That is accepted, because the join between the two systems
+  is not the span tree - it is the request id. `trace_id_for` runs it through
+  `Langfuse.create_trace_id(seed=...)`, so one id names both a log line in App
+  Insights and a trace in Langfuse.
+  It is off without `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, so tests,
+  compose and `uvicorn --reload` need no account and touch no network, and a
+  failed setup logs and carries on. The handler is attached in `_run_config`
+  in `routers/agent.py`, the single place a run config is built, which is why
+  run, resume and stream are all covered by one hook. Identity on a trace is
+  `user.sub`, the Entra subject, not the SQL row id.
+  **Langfuse Cloud is on v4, and its old read APIs are gone**: `GET
+  /api/public/traces` and `/api/public/observations` both answer **410**, and
+  `/api/public/v2/observations` is the one that works - worth knowing, because
+  a 410 reads like a broken integration when it is a retired endpoint.
+  Still to do: grouping a `/agent/run` that interrupts with the
+  `/agent/resume` that finishes it into one trace (it needs a wrapping span
+  with `trace_context`, which is awkward around `astream`'s async generator),
+  propagating context across the MCP hop so tool calls nest, and giving the
+  deployed app the secret - `terraform/app/` has no Langfuse variable yet, so
+  tracing is off in Azure.
+- Previously, no LLM tracing at all. The
+  Foundry-versus-Langfuse question was open - `docs/implementation-plan.md`
   says Foundry into App Insights, which a later decision reversed. The costs
   are lopsided, so this is a preference rather than a budget question:
   Langfuse Cloud is free on Hobby (50k units/month, 30-day retention) and $29

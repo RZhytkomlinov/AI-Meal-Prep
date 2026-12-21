@@ -17,6 +17,7 @@ from fastapi import FastAPI
 
 from external_services import ExternalServices
 from observability.logger import get_logger
+from observability.tracing import shutdown_tracing
 
 logger = get_logger("app.lifespan")
 
@@ -33,3 +34,4 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         logger.info("Shutting down API")
         await external.aclose()
+        await shutdown_tracing()
