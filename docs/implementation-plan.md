@@ -1,8 +1,9 @@
 # Implementation plan
 
 Six phases from "imports crash" to "deployed, evaluated and on a resume".
-Phases 0 to 2 are complete. Phase 4 is about two thirds done - both Terraform
-layers are applied, CI runs and the logs are structured - and Phase 3 has
+Phases 0 to 2 are complete. Phase 4 is done but for per-user rate limiting -
+all three Terraform layers are applied, the deployment has been stood up by
+its own pipeline, CI runs and the logs are structured - and Phase 3 has
 barely started, so the two have interleaved rather than running in order. Each bullet below says where it
 stands; `CLAUDE.md` carries the operational detail.
 
@@ -140,10 +141,10 @@ stands; `CLAUDE.md` carries the operational detail.
 - Prompts versioned as files under `prompts/` and loaded by name. Not started;
   they are still literals in `agent/nodes/generate.py` and `evaluate.py`.
 
-## Phase 4 - Ship it (~1-1.5 weeks, about half done)
+## Phase 4 - Ship it (~1-1.5 weeks, all but rate limiting)
 
 - Azure Container Apps for the API, the three MCP servers and the ingestion
-  worker; Static Web Apps for the UI. **Not started.** These get a third
+  worker; Static Web Apps for the UI. **Done 2026-12-21.** These get a third
   Terraform layer, `app/`, so the deployment can be destroyed without
   `-target` going near the adopted SQL database. One consumption-only
   environment holds all five apps - the fee people associate with a Container
@@ -161,16 +162,36 @@ stands; `CLAUDE.md` carries the operational detail.
   losing local state meant re-importing three adopted resources by hand,
   including a free-tier SQL offer that is settable only at creation - and
   gives applies a blob lease, which matters with several git worktrees open.
-- Container Apps and Static Web Apps. **Written, not applied:**
-  `terraform/app/` holds the registry, a consumption-only Container Apps
-  environment, five apps from one image and the UI's Static Web App, and it
-  validates. The API is external and scales to zero, the three MCP servers are
-  internal-only because their token is a shared secret, and the worker holds
-  one replica. `platform/` **is applied** (2026-12-21) and `app/` plans clean
-  against live Azure - 9 to add, 0 to change, 0 to destroy. Still to do: the
-  app layer's own first apply, which is deliberately the deploy workflow's
-  rather than a laptop's, that being the better evidence and free of the IPv6
-  problem. Nothing in `app/` has ever existed in Azure.
+- Container Apps and Static Web Apps. **Applied 2026-12-21**, by the deploy
+  workflow rather than a laptop - the better evidence, and free of the IPv6
+  problem. `terraform/app/` holds the registry, a consumption-only Container
+  Apps environment, five apps from one image and the UI's Static Web App. The
+  API is external and scales to zero, the three MCP servers are internal-only
+  because their token is a shared secret, and the worker holds one replica.
+  All nine resources now exist and all five apps run.
+
+  **Three things the apply did not and could not do**, none of which the green
+  run revealed - they were found by probing the result:
+
+  1. `Microsoft.App` was never registered on this subscription, because
+     Container Apps had never been deployed, and
+     `resource_provider_registrations = "none"` means Terraform registers
+     nothing. The first apply died halfway, after creating the registry.
+  2. The managed identity had no database user, so the API authenticated to
+     Entra and was then refused by SQL. `/health/live` stayed at 200 and
+     nothing crash-looped, but readiness failed, the replica never joined the
+     load balancer, and every external request hung. The grant is a data-plane
+     operation Terraform cannot perform - the same class as the SPA redirect
+     URI.
+  3. The adopted database was three migrations behind, holding a pre-Phase-0
+     schema, because nothing deploys migrations. `/health/ready` issues
+     `SELECT 1`, so it reported `sql: ok` against a schema the app could not
+     use.
+
+  All three are fixed and written up in `CLAUDE.md`. The deployment now
+  answers `{"ready": true}` on all five checks and 401s an unauthenticated
+  request. Still to do: the Static Web App's origin must be registered by hand
+  as a SPA redirect URI, and the UI has never been built or deployed.
 - GitHub Actions. **Half done:** `.github/workflows/ci.yml` runs lint, types
   and tests on every push to `main` and every pull request, in three parallel
   jobs, with no Azure and no secrets. `.github/workflows/deploy.yml` is now
@@ -187,7 +208,8 @@ stands; `CLAUDE.md` carries the operational detail.
 
   **Proven, not just written** (2026-12-21): a plan-only dispatch ran green -
   OIDC login against the managed identity, the blob backend configured
-  keylessly, both remote states read and nine resources planned. The subject
+  keylessly, both remote states read and nine resources planned - and the
+  apply that followed created all nine. The subject
   needed correcting first: GitHub sends an immutable, id-bearing subject by
   default, and a credential written against the documented
   `repo:<owner>/<name>` form fails only at run time, with AADSTS700213.

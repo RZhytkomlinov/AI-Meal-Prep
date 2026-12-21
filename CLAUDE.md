@@ -243,7 +243,18 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   storage. The first plan against the adopted database tried to flip it.
 - **`resource_provider_registrations = "none"`** in both providers.
   Terraform otherwise tries to register ~30 unrelated resource providers on
-  every plan; all nine this project needs are registered already.
+  every plan. The cost is that Terraform then registers *nothing*, so a
+  namespace this subscription has never used surfaces as a 409 in the middle
+  of an apply. This note used to say "all nine this project needs are
+  registered already": true of ten namespaces and false of the one that
+  mattered. **`Microsoft.App` was `NotRegistered`** until 2026-12-21, because
+  Container Apps had never been deployed - so the first `app/` apply created
+  the registry, the Static Web App and the AcrPull assignment and then died
+  with `MissingSubscriptionRegistration`, naming the namespace. The fix is
+  `az provider register --namespace Microsoft.App --wait`, after which the
+  re-run was clean. Before adding a *kind* of resource this subscription has
+  never held, check it:
+  `az provider show -n <ns> --query registrationState -o tsv`.
 - **`name_suffix` is a variable, never generated.** Globally-unique names need
   a suffix, but the search layer's state is discarded on every teardown, so
   a `random_string` would come back different and change `SEARCH_ENDPOINT`.
@@ -258,6 +269,44 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   allergen taxonomy - so index management is the last right to hand an
   internet-facing container. If you ever rebuild the index from inside the
   deployed image it will 403, and that is the trade.
+- **A managed identity needs a database user, and Terraform cannot create
+  one.** It is a data-plane operation inside the database, authenticated as
+  the server's Entra admin, and nothing in `platform/` can reach it - the
+  same class of manual step as the SPA redirect URI. Until it is done the app
+  gets a perfectly valid Entra token and is refused:
+  `('28000', "Login failed for user '<token-identified principal>'")`. What
+  makes it slow to spot is that it looks healthy - `/health/live` returns 200
+  and the container never restarts, so nothing crash-loops; `/health/ready`
+  returns 503 on `sql` alone, Container Apps drops the replica out of the load
+  balancer, and every external request simply hangs. Connect as the admin and:
+  `CREATE USER [mi-sql-db] FROM EXTERNAL PROVIDER;` then
+  `ALTER ROLE db_datareader ADD MEMBER [mi-sql-db];` and the same for
+  `db_datawriter`. **Not `db_ddladmin`**: nothing runs alembic or DDL at
+  startup, so migrations are the admin's job and the deployed identity has no
+  business altering the schema - the same reasoning as the search roles above.
+  Done 2026-12-21; both the API and the worker use this one identity, so the
+  grant covers both.
+- **The adopted SQL database carries a schema from before this project.** It
+  sat at alembic revision `9cbbdcb9ac64` with three tables - `user`,
+  `allergies`, `alembic_version` - while head is `b2c3d4e5f6a7`, and nothing
+  deploys migrations, so a green apply says nothing about the schema. Worse,
+  `/health/ready` only issues `SELECT 1`, so it reports `sql: ok` against a
+  schema the app cannot actually use. **Read the data before upgrading it**:
+  the Phase 0 migration is not additive - it runs
+  `DELETE FROM [user] WHERE [sub] IS NULL`, drops `preferences`, and *drops*
+  `created_at` rather than converting it, so a row's original timestamp is
+  replaced by the server default. Brought to head 2026-12-21 against the one
+  live user row, which survived because its `sub` was set; its `created_at`
+  held the token's `iat` as `'1787144196'` and was restored by hand to
+  2026-08-19 afterwards. Run it as the admin, not as the app:
+  `AZURE_SQL_MI_ID= USE_DB_AUTH_MI=true AZURE_SQL_SERVER=... AZURE_SQL_DATABASE=... uv run alembic upgrade head`
+  - an empty `mi_id` makes `AzureSQLTokenListener` fall back to
+  `DefaultAzureCredential`, which picks up the `az` CLI login.
+- **`/health/ready` records the exception type and throws the message away.**
+  `checks[...] = f"error: {type(exc).__name__}"` turned a plain login failure
+  into a bare `InterfaceError`, which took an `az containerapp exec` and a
+  hand-written reproduction inside the container to identify. The endpoint is
+  public, so the message cannot simply be returned - but it should be logged.
 - A teardown destroys the index and its documents. Rebuild with
   `python -m rags.index_schema` then `--ingest`; `.env` does not change.
 
@@ -319,21 +368,38 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 ## State of play
 
 Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
-**Phase 4 is one `apply` from done.** `platform/` and `search/` are applied;
-all three layers keep their state in Blob Storage; CI runs lint, types and
-tests on every push and pull request; logs are structured JSON correlated by
-request id and exported to Application Insights; and the deploy workflow
-exists and has run green, authenticating by OIDC with no stored credential,
-reading both remote states and planning all nine app resources.
+**Phase 4 is done but for per-user rate limiting.** All three layers are
+applied, keep their state in Blob Storage; CI runs lint, types and tests on
+every push and pull request; logs are structured JSON correlated by request
+id and exported to Application Insights; and the deploy workflow
+authenticates by OIDC with no stored credential.
 
-**What has never run is `terraform apply` on `app/`** - no Container App,
-no registry, no Static Web App has ever existed. Everything needed for it is
-in place: the identity, its roles, the GitHub variables, the secret. Run it
-from the Actions tab, `Deploy` -> `action: apply`. Two things will want
-attention straight after: the Static Web App's origin has to be added by hand
-to the frontend app registration's SPA redirect URIs before sign-in works
-(Terraform holds no Graph permissions), and the UI has to be rebuilt from
-`terraform -chdir=terraform/app output -raw ui_env_fragment`.
+**`app/` was applied on 2026-12-21**, by the deploy workflow rather than a
+laptop - which is the green run in the public Actions history this project
+offers as evidence, and sidesteps the IPv6 problem entirely. Nine resources
+exist: the registry, a consumption-only Container Apps environment, five
+Container Apps and the Static Web App. **ACR Basic's $0.1666/day is running
+from now on**; tear it down with `Deploy` -> `action: destroy`,
+`confirm_destroy: dev`.
+
+The green tick was not the end of it, and this is the part worth reading.
+The apply succeeded, all five apps reported `Succeeded / Running`, and the
+API served nothing at all: readiness failed on SQL, because the managed
+identity had no database user, and the database was three migrations behind
+besides. Both are written up under Infrastructure above, along with the
+`Microsoft.App` registration that stopped the first apply halfway. The
+lesson is the one this repository keeps relearning: **a green pipeline is
+evidence that Terraform agreed with itself, not that anything works.** Probe
+the thing - `/health/ready`, and a real query through the app's own engine.
+
+Two jobs remain before the deployment can actually sign anybody in, neither
+of which Terraform can do because it holds no Graph permissions: the Static
+Web App's origin
+(`https://thankful-plant-0e5aad803.3.azurestaticapps.net`) has to be added by
+hand to the **`AIB2BSaaS Frontend`** registration's SPA redirect URIs, and
+the UI has to be built from
+`terraform -chdir=terraform/app output -raw ui_env_fragment`. The UI has
+never been built or deployed.
 
 The only other thing left in Phase 4 is per-user rate limiting, keyed on the
 Entra `oid` rather than the IP. Phase 3 has barely
@@ -559,21 +625,21 @@ has not changed.
   deploy into a torn-down environment would only ever sit red. The one thing
   this does not excuse is never running it - "it would deploy" is not
   evidence, and this repository has already been bitten once by code that was
-  only ever checked statically. **`terraform/app/` now plans clean against
-  live Azure** - 9 to add, 0 to change, 0 to destroy, as of 2026-12-21 - but
-  has still never been applied, which is exactly the state the sentence above
-  warns about. Its first apply is deliberately the deploy workflow's rather
-  than a laptop's: that is the green run in the public Actions history this
-  project offers as evidence, and it sidesteps the IPv6 problem below
-  entirely. A `workflow_dispatch` workflow can only be triggered once it is on
-  the **default branch**, so the workflow has to merge before it can run even
-  a plan - the API answers a dispatch against any other ref with a flat 404.
-  **That first plan has now run green** (2026-12-21, run 50823834952, and
-  again as 50830231334 from merged `main`): OIDC login, a keyless blob
-  backend, both remote states read, and all nine app resources planned, with
-  no credential stored anywhere. What has still never run is an `apply`, so
-  no registry, Container App or Static Web App has ever existed - and the
-  first one will start ACR Basic's $0.1666/day, the only standing charge.
+  only ever checked statically. Its first apply was deliberately the deploy
+  workflow's rather than a laptop's: that is the green run in the public
+  Actions history this project offers as evidence, and it sidesteps the IPv6
+  problem below entirely. A `workflow_dispatch` workflow can only be triggered
+  once it is on the **default branch**, so the workflow had to merge before it
+  could run even a plan - the API answers a dispatch against any other ref
+  with a flat 404. The plan ran green twice (runs 50823834952 and, from merged
+  `main`, 50830231334), and **the apply landed on 2026-12-21** (run
+  50832837514, after 50831577589 died on the unregistered `Microsoft.App`):
+  OIDC login, a keyless blob backend, both remote states read, nine resources
+  created, no credential stored anywhere. ACR Basic's $0.1666/day starts here
+  and is the only standing charge, so tear it down when the demo is recorded.
+  And having run it, the warning above earns its keep from the other
+  direction: the apply was green while the API served nothing, which a plan
+  could never have told anybody.
 - **What the deployment costs** (Poland Central, list, from
   `prices.azure.com/api/retail/prices` - the pricing page itself renders the
   rates as `$-`): ACR Basic $0.1666/day with 10 GB included, which is the only
@@ -618,15 +684,15 @@ has not changed.
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
 - `origin` is the GitHub repo, **public**, and `main` is pushed and in sync.
-  Eleven pull requests have merged: #1 settings injection and the
+  Thirteen pull requests have merged: #1 settings injection and the
   `ExternalServices` composition root, #2 both Terraform layers applied plus
   the eval numbers and Azure OpenAI auth, #3 mypy clean and the notes made
   true, #4 the retrieval scope taken off the model, #5 CI, #6 the Terraform
   layers renamed, #7 the notes made true again, #8 JSON logs and App
   Insights, #9 the Phase 5 plan, #10 the app layer and remote state, #11 the
   deploy identity and the platform apply, #12 the OIDC subject and the UI's
-  app registration. (#13, this one, only brings these notes up to date after
-  #12 merged.) Branch from a freshly fetched `origin/main`;
+  app registration, #13 the notes after #12. (#14, this one, records what the
+  first `app/` apply turned up.) Branch from a freshly fetched `origin/main`;
   merges are squashes, so see the convention above before stacking anything.
   Because the repository is public, nothing private belongs in it: the
   job-application notes live in `.claude/rules/personal/`, which is
