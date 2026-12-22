@@ -671,11 +671,46 @@ a bare exception type, because the endpoint is public.
 
 `EXPECTED_REVISION` is a constant, not a runtime lookup: finding alembic's
 head inside the container means reading `alembic.ini` and `versions/` and
-depending on the working directory. `test_the_expected_revision_is_alembics_head`
-reads that directory in CI instead, so the fragile half fails a build rather
-than a deployment.
+depending on the working directory. Two tests read that directory in CI
+instead, so the fragile half fails a build rather than a deployment.
 
-12 tests added; 596 passing, ruff and mypy clean.
+### What the first review found, and it was the design
+
+Five findings, three of them important, and all three were about the blast
+radius of making a cheap endpoint expensive rather than about the checks.
+
+**An unauthenticated GET now cost five Azure calls.** `/health/ready` is
+public and deliberately exempt from rate limiting - `main.py` argues that a
+limited readiness probe turns a burst of traffic into no traffic - which was
+free when the endpoint ran one `SELECT 1`. At five data-plane calls it is an
+amplifier: anybody who knows the URL can exhaust a free-tier search service's
+queries and a Cosmos account's RUs from the outside, with no token. The result
+is cached for five seconds now, which is under the platform's ten-second probe
+interval, so a probe never sees a stale answer and a flood is collapsed into
+one round of calls.
+
+**Any one dependency failing would have removed every replica from the load
+balancer.** `all(checks)` was harmless while four of the five could not fail.
+With real calls behind them, a two-minute Search blip would fail the probe on
+every replica simultaneously and the API would serve nothing - including
+`/auth/me`, allergies and the recipe list, none of which touch Search. Only
+SQL gates traffic now; everything else is reported, and a new `degraded` field
+says in one word that something is wrong without taking the application down.
+
+**Equality on the schema revision would have made migrations an outage.**
+Migrations here are the admin's job and run *before* the image that needs
+them, so between the two every running replica is older than the database -
+and a rollback is that state indefinitely. `KNOWN_REVISIONS` distinguishes
+them: a revision this image has a migration file for is behind it and holds
+traffic back; anything else is ahead, and serves.
+
+The two nits: a traceback was logged on every probe, which over a weekend of
+failure is ~35,000 identical stack traces against a 5 GB monthly allowance, so
+it is logged on the transition now; and the names and the `gather` call were
+two hand-aligned sequences where a permutation would have reported every
+dependency under the wrong name with nothing failing, so they are one dict.
+
+18 tests added in all; 602 passing, ruff and mypy clean.
 
 ### Still a person's job
 

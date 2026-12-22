@@ -535,15 +535,39 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   assignments, so a working blob says nothing about it. The checks run
   concurrently, because five sequential round trips time out on a cold
   serverless database before the other four are asked.
-  `EXPECTED_REVISION` is a constant rather than a lookup - finding alembic's
-  head at runtime means reading `alembic.ini` and `versions/` from inside the
-  container, which depends on the working directory - and
-  `test_the_expected_revision_is_alembics_head` reads that directory in CI so
-  the constant cannot go stale. **Add a migration, bump the constant**, in the
-  same change; `tests/test_readiness.py` fails loudly otherwise.
+  Four things about *how* are the interesting part, and each exists because
+  the obvious version is worse.
+  **Only SQL gates traffic.** "Every check must be ok" was harmless while four
+  of them could not fail and is not harmless now: these are shared
+  dependencies, so one blip in Search fails the probe on every replica at
+  once, Container Apps drops them all, and the API serves nothing - including
+  the SQL-only half that was working. SQL is the one nothing can be served
+  without; the rest are reported, and `degraded` in the body is the field to
+  alert on.
+  **The result is cached for five seconds.** The endpoint is unauthenticated,
+  public and deliberately unlimited (see `main.py`), which was free at one
+  `SELECT 1` and is not at five calls: without a cache, anyone who knows the
+  URL turns one GET into five data-plane calls against quota-metered free
+  tiers. Five seconds is under the platform's ten-second interval, so a probe
+  never sees a cached answer.
+  **A schema *ahead* of the image is not a failure.** Migrations are the
+  admin's job and run *before* the image that needs them, so between the two
+  every replica is older than the database - and a rollback is that state
+  indefinitely. Equality would make a routine additive migration an outage.
+  `KNOWN_REVISIONS` is what tells the two apart: a revision this image has a
+  migration file for is *behind* it and holds traffic back; anything else is
+  ahead and serves.
+  **`EXPECTED_REVISION` is a constant, not a lookup** - finding alembic's head
+  at runtime means reading `alembic.ini` and `versions/` from inside the
+  container, which depends on the working directory. Two tests read that
+  directory in CI instead, so neither the head nor the revision list can go
+  stale. **Add a migration, update both**, in the same change.
   The failure message is logged and not returned: the endpoint is public, so
-  the body carries only the exception type. Returning nothing at all was the
-  older bug - a plain login failure arrived as a bare `InterfaceError` and
+  the body carries only the exception type. The traceback is logged on the
+  transition into failure and not on every repeat - at one probe per ten
+  seconds, a weekend of failure is 35,000 identical stack traces in a
+  workspace whose free allowance is 5 GB a month. Returning nothing at all was
+  the older bug: a plain login failure arrived as a bare `InterfaceError` and
   cost an `az containerapp exec` and a hand-written reproduction inside the
   container to identify.
 - A teardown destroys the index and its documents. Rebuild with
@@ -768,7 +792,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 596 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 602 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

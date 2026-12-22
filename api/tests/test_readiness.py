@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from dependencies.db_deps import get_external
-from models.schema_version import EXPECTED_REVISION
+from models.schema_version import EXPECTED_REVISION, KNOWN_REVISIONS
 from routers import health
 
 
@@ -108,6 +108,21 @@ class _FakeExternal:
         self.ingestion_queue = queue
 
 
+@pytest.fixture(autouse=True)
+def _no_cached_result():
+    """Each test gets a cold endpoint.
+
+    The cache is module state - one set of checks shared by every request, so
+    an anonymous flood cannot turn one GET into five Azure calls - and a test
+    inheriting the previous test's answer would assert on nothing.
+    """
+    health._cache = None
+    health._failing.clear()
+    yield
+    health._cache = None
+    health._failing.clear()
+
+
 def _client(external: _FakeExternal) -> TestClient:
     app = FastAPI()
     app.include_router(health.router)
@@ -134,12 +149,15 @@ def test_a_reachable_dependency_is_actually_called():
     assert (search.calls, container.calls, queue.calls) == (1, 1, 1)
 
 
-def test_a_search_service_that_refuses_the_identity_is_not_ready():
+def test_a_search_service_that_refuses_the_identity_is_reported_but_still_serves():
     """The exact failure that indexed nothing for an afternoon.
 
     `Search Index Data Contributor` was missing, so every data-plane call
     answered 403 - while the old check reported "ok" because a `SearchClient`
-    had been constructed from configuration.
+    had been constructed from configuration. It is visible now. It must not,
+    however, take the replica out of the load balancer: search is shared, so
+    every replica would fail together and the SQL-only half of the API - sign
+    in, allergies, the recipe list - would stop with it.
     """
     external = _FakeExternal(
         database=_FakeDatabase(EXPECTED_REVISION),
@@ -147,22 +165,65 @@ def test_a_search_service_that_refuses_the_identity_is_not_ready():
     )
     response = _client(external).get("/health/ready")
 
-    assert response.status_code == 503
+    assert response.status_code == 200
     body = response.json()
-    assert body["ready"] is False
+    assert body["ready"] is True
+    assert body["degraded"] is True
     assert body["checks"]["search"] == "error: PermissionError"
 
 
-def test_a_database_behind_the_migrations_is_not_ready():
-    """`SELECT 1` succeeds against any schema, which is why it is not enough."""
-    external = _FakeExternal(database=_FakeDatabase("b2c3d4e5f6a7"))
+def test_only_sql_holds_traffic_back():
+    external = _FakeExternal(database=_FakeDatabase(None, raises=RuntimeError("login failed")))
     response = _client(external).get("/health/ready")
 
     assert response.status_code == 503
-    assert response.json()["checks"]["sql"].startswith("error: SchemaMismatch")
+    assert response.json() == {
+        "ready": False,
+        "degraded": True,
+        "checks": {
+            "sql": "error: RuntimeError",
+            "cosmos": "not configured",
+            "search": "not configured",
+            "blob": "not configured",
+            "ingestion_queue": "not configured",
+        },
+    }
+
+
+def test_a_database_behind_the_migrations_is_not_ready():
+    """`SELECT 1` succeeds against any schema, which is why it is not enough.
+
+    "Behind" means this image has a migration file for where the database is,
+    so the columns its queries name are not there yet.
+    """
+    behind = "b2c3d4e5f6a7"
+    assert behind in KNOWN_REVISIONS and behind != EXPECTED_REVISION
+    external = _FakeExternal(database=_FakeDatabase(behind))
+    response = _client(external).get("/health/ready")
+
+    assert response.status_code == 503
+    sql = response.json()["checks"]["sql"]
+    assert sql.startswith("error: SchemaBehind")
     # The body names both revisions, because "which one" is the whole question.
-    assert "b2c3d4e5f6a7" in response.json()["checks"]["sql"]
-    assert EXPECTED_REVISION in response.json()["checks"]["sql"]
+    assert behind in sql and EXPECTED_REVISION in sql
+
+
+def test_a_database_ahead_of_this_image_still_serves():
+    """Migrations run before the image that needs them, and rollbacks happen.
+
+    For the minutes between `alembic upgrade head` and the deploy, every
+    running replica is older than the database. Refusing traffic for that
+    would mean a routine additive migration took the application down, and
+    that a rollback could never become ready again.
+    """
+    external = _FakeExternal(database=_FakeDatabase("d4e5f6a7b8c9"))
+    response = _client(external).get("/health/ready")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ready"] is True
+    assert body["degraded"] is False
+    assert body["checks"]["sql"] == "ok (schema ahead: d4e5f6a7b8c9)"
 
 
 def test_a_database_with_no_migrations_at_all_is_not_ready():
@@ -180,7 +241,70 @@ def test_an_unconfigured_dependency_is_not_an_error():
     assert response.status_code == 200
     body = response.json()
     assert body["ready"] is True
+    assert body["degraded"] is False
     assert set(body["checks"].values()) == {"not configured"}
+
+
+def test_a_burst_of_requests_makes_one_round_of_calls():
+    """The endpoint is public, unauthenticated and deliberately unlimited.
+
+    Without the cache one anonymous GET is five Azure data-plane calls, so a
+    trivial flood exhausts a free-tier search service's queries and a Cosmos
+    account's RUs from the outside, at no cost to the caller.
+    """
+    search = _FakeSearch()
+    container = _FakeContainer()
+    queue = _FakeQueue()
+    external = _FakeExternal(
+        database=_FakeDatabase(EXPECTED_REVISION),
+        clients=_FakeClients(search=search, container=container),
+        queue=queue,
+    )
+    client = _client(external)
+    for _ in range(20):
+        assert client.get("/health/ready").status_code == 200
+
+    assert (search.calls, container.calls, queue.calls) == (1, 1, 1)
+
+
+def test_the_cache_expires():
+    search = _FakeSearch()
+    external = _FakeExternal(
+        database=_FakeDatabase(EXPECTED_REVISION),
+        clients=_FakeClients(search=search),
+    )
+    client = _client(external)
+    client.get("/health/ready")
+    # Pretend the cached round happened longer ago than the window allows.
+    assert health._cache is not None
+    health._cache = (health._cache[0] - health.CACHE_SECONDS - 1, health._cache[1])
+    client.get("/health/ready")
+
+    assert search.calls == 2
+
+
+def test_a_repeated_failure_logs_one_traceback(caplog):
+    """A dependency that stays broken must not fill the log with repeats.
+
+    At one probe every ten seconds, a weekend of failure is ~35,000 identical
+    stack traces in a workspace whose free allowance is 5 GB a month - and the
+    first occurrence, the only one worth reading, is buried under them.
+    """
+    external = _FakeExternal(
+        database=_FakeDatabase(EXPECTED_REVISION),
+        clients=_FakeClients(search=_FakeSearch(raises=PermissionError("Forbidden"))),
+    )
+    client = _client(external)
+    with caplog.at_level("WARNING", logger="app.health"):
+        for _ in range(3):
+            health._cache = None
+            client.get("/health/ready")
+
+    search_warnings = [
+        r for r in caplog.records if r.name == "app.health" and r.levelname == "WARNING"
+    ]
+    assert len(search_warnings) == 3, "every failure is still reported"
+    assert sum(1 for r in search_warnings if r.exc_info) == 1, "but only one traceback"
 
 
 def test_the_failure_message_is_logged_but_not_returned(caplog):
@@ -199,6 +323,31 @@ def test_the_failure_message_is_logged_but_not_returned(caplog):
 def test_every_dependency_is_reported(name):
     body = _client(_FakeExternal()).get("/health/ready").json()
     assert name in body["checks"]
+
+
+def test_known_revisions_matches_the_versions_directory():
+    """`KNOWN_REVISIONS` is what tells "behind" from "ahead".
+
+    If it drifts, a database the image genuinely cannot serve is waved
+    through as "ahead" - which is the failure mode this whole check exists to
+    stop, arriving by the back door.
+    """
+    versions = pathlib.Path(__file__).resolve().parent.parent / "alembic" / "versions"
+    found = set()
+    for path in versions.glob("*.py"):
+        match = re.search(
+            r"""^revision(?::[^=]+)?\s*=\s*['"]([^'"]+)['"]""",
+            path.read_text(encoding="utf-8"),
+            re.M,
+        )
+        assert match is not None, f"{path.name} declares no revision"
+        found.add(match.group(1))
+
+    assert found == set(KNOWN_REVISIONS), (
+        "models/schema_version.py lists revisions that do not match "
+        f"alembic/versions: missing {found - set(KNOWN_REVISIONS)}, "
+        f"unknown {set(KNOWN_REVISIONS) - found}"
+    )
 
 
 def test_the_expected_revision_is_alembics_head():
