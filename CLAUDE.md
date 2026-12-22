@@ -840,8 +840,12 @@ from now on**; tear it down with `Deploy` -> `action: destroy`,
 The green tick was not the end of it, and this is the part worth reading.
 The apply succeeded, all five apps reported `Succeeded / Running`, and the
 API served nothing at all: readiness failed on SQL, because the managed
-identity had no database user, and the database was three migrations behind
-besides. Both are written up under Infrastructure above, along with the
+identity had no database user, and the database was a migration behind
+besides - `b2c3d4e5f6a7` against a head of `c3d4e5f6a7b8`, which is the one
+that adds the `ocr_pages` columns. (An earlier note about *three* migrations
+belongs to the day before, when the adopted database sat at `9cbbdcb9ac64`;
+the two incidents are easy to merge and the numbers are checkable with
+`alembic history`, so keep them apart.) Both are written up under Infrastructure above, along with the
 `Microsoft.App` registration that stopped the first apply halfway. The
 lesson is the one this repository keeps relearning: **a green pipeline is
 evidence that Terraform agreed with itself, not that anything works.** Probe

@@ -1015,4 +1015,39 @@ run" in `CLAUDE.md` and not the README would have failed the suite for
 something that is not a defect - and the fix a reader reaches for is deleting
 the history. It compares the highest count in each file now.
 
+### What the second review found
+
+Both findings were false claims in the prose, which is where a review of a
+documentation change should be looking.
+
+**"Three migrations behind" was wrong, and the repository contradicted
+itself.** The README and the new ADR 0008 both said the deployed database was
+three migrations behind when `/health/ready` reported green. `alembic history`
+says `b2c3d4e5f6a7 -> c3d4e5f6a7b8` with nothing between them: **one**
+migration, and precisely the one adding the `ocr_pages` columns that both
+documents name in the same sentence. "Three" belongs to the day before, when
+the *adopted* database sat at `9cbbdcb9ac64` holding a pre-Phase-0 schema -
+which really is three hops, and which `docs/implementation-plan.md` describes
+correctly. Two incidents had been merged into one, and the result was four
+places in the repository disagreeing: `docs/progress.md` and one note in
+`CLAUDE.md` said "a migration behind", while the README, ADR 0008 and another
+note in `CLAUDE.md` said three.
+
+That mattered more than an ordinary typo. The whole point of the surrounding
+section is that a specific, checkable thing was wrong and nobody noticed - so a
+reader who checks the number, which is the first thing anyone technical would
+do, and finds it inflated threefold has a reason to doubt everything around it.
+All three now name the revisions, and `CLAUDE.md` carries a note saying the two
+incidents are easy to merge and the numbers are checkable.
+
+**"Any static server" fails sign-in.** The README invited a reader to open the
+client through any static server. `config.js` ships
+`AZURE_REDIRECT_URI: "http://localhost:3000"`, and that is the *only* local SPA
+redirect registered - Terraform holds no Graph permissions, so adding another
+is a manual step in Entra. Any other origin ends in AADSTS50011, whose message
+is about redirect URIs and says nothing about the port, so the natural
+conclusion is a broken app registration. `simple_ui/README.md` already said
+this correctly, down to "not `http://127.0.0.1:3000`"; the file a newcomer
+reads first did not. It now gives the command and the reason.
+
 642 passing, ruff and mypy clean.

@@ -191,10 +191,22 @@ uv run python -m mcp_servers.grocery_server.main     # :8003
 Or bring the whole stack up, emulators included, with `docker compose up -d`
 from the repo root. API docs at `http://localhost:8000/docs`.
 
-The client is four static files — open `simple_ui/index.html` through any
-static server and fill in `config.js`. There is no build step, and MSAL is
-vendored rather than loaded from a CDN: nobody rebuilds a page that has no
-build, and an unpinned CDN script would sit inside the token path.
+The client is four static files. Fill in `config.js`, then serve the folder
+**on port 3000** and open `http://localhost:3000` - not `127.0.0.1`, and not
+another port:
+
+```bash
+cd simple_ui && python -m http.server 3000
+```
+
+`http://localhost:3000` is the only local SPA redirect URI registered on the
+app registration, and Terraform cannot add another because it holds no Graph
+permissions. Any other origin fails with AADSTS50011, whose message is about
+redirect URIs and says nothing about the port.
+
+There is no build step, and MSAL is vendored rather than loaded from a CDN:
+nobody rebuilds a page that has no build, and an unpinned CDN script would sit
+inside the token path.
 → [ADR 0010](docs/adr/0010-the-ui-has-no-build-step.md)
 
 ## Tests and observability
@@ -235,7 +247,7 @@ layer says nothing about the layer below it.**
   because the managed identity had no database user.
 - A green `/health/ready` said nothing about the dependencies. Four of its five
   checks reported `ok` whenever a *client object* existed, so an identity with
-  no data-plane role on Azure AI Search and a database three migrations behind
+  no data-plane role on Azure AI Search and a database one migration behind
   both sailed past it with a 200 while every ingestion failed.
   → [ADR 0008](docs/adr/0008-readiness-makes-real-calls-but-only-sql-gates-traffic.md)
 

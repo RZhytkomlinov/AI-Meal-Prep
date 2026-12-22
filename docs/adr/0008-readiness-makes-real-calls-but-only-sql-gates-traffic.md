@@ -12,9 +12,9 @@ and ran `SELECT 1` for SQL, which any schema answers.
 Both halves were then demonstrated on one afternoon, with the endpoint
 returning 200 and every check green: the managed identity had no
 `Search Index Data Contributor` assignment, so every data-plane call 403'd and
-the worker abandoned each document after four attempts; and the database was
-three migrations behind, so every query naming `recipe_document.ocr_pages`
-failed with "Invalid column name". A readiness check that cannot fail is worse
+the worker abandoned each document after four attempts; and the database was a
+migration behind - `b2c3d4e5f6a7` against a head of `c3d4e5f6a7b8` - so every
+query naming `recipe_document.ocr_pages` failed with "Invalid column name". A readiness check that cannot fail is worse
 than none, because the platform believes it.
 
 ## Decision
