@@ -1,0 +1,5 @@
+
+# The vendored MSAL build is kept byte-for-byte as npm publishes it, so it
+# stays checkable against the upstream artefact. Line-ending conversion would
+# change the bytes without changing the behaviour.
+simple_ui/vendor/* -text

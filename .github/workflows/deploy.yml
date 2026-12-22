@@ -195,6 +195,24 @@ jobs:
         if: inputs.action == 'destroy'
         run: terraform destroy -input=false -auto-approve -no-color
 
+      # The UI has no build step, so "deploying" it is writing one config file
+      # and uploading the folder. The deployment token comes from the layer's
+      # own `ui_deployment_token` output rather than from a GitHub secret or an
+      # `az` call: Terraform already has it, and nothing long-lived is stored.
+      # `--env production` is what puts the upload on the default hostname
+      # rather than in a preview environment.
+      - name: Deploy the UI
+        if: inputs.action == 'apply'
+        run: |
+          terraform output -raw ui_config_js > ../../simple_ui/config.js
+          echo "::group::config.js"
+          cat ../../simple_ui/config.js
+          echo "::endgroup::"
+          token="$(terraform output -raw ui_deployment_token)"
+          npx --yes @azure/static-web-apps-cli@2.1.0 deploy ../../simple_ui \
+            --deployment-token "$token" \
+            --env production
+
       - name: Where it landed
         if: inputs.action == 'apply'
         run: |
@@ -207,9 +225,14 @@ jobs:
             echo "| UI | $(terraform output -raw ui_url) |"
             echo "| Image | \`${{ github.sha }}\` |"
             echo
-            echo "The UI still needs building with these values:"
+            echo "The UI was uploaded with this configuration:"
             echo
+            echo '```js'
+            terraform output -raw ui_config_js
             echo '```'
-            terraform output -raw ui_env_fragment
-            echo '```'
+            echo
+            echo "One by-hand step remains: add the UI's own origin to the"
+            echo "**AIB2BSaaS Frontend** registration's SPA redirect URIs."
+            echo "Terraform holds no Graph permissions, and an unregistered"
+            echo "origin fails with AADSTS50011."
           } >> "$GITHUB_STEP_SUMMARY"

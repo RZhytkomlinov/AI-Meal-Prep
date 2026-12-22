@@ -1,0 +1,224 @@
+/*
+ * Moderate CSS, on purpose. This page is a working client for the API, not a
+ * product: one column, system fonts, no framework, and enough structure that
+ * a screenshot of it reads clearly in a portfolio.
+ */
+
+:root {
+  --ink: #1c1917;
+  --muted: #6b6560;
+  --line: #e0dcd7;
+  --bg: #faf9f7;
+  --panel: #ffffff;
+  --accent: #7c2d12;
+  --ok: #166534;
+  --error: #991b1b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0 auto;
+  padding: 2rem 1.25rem 4rem;
+  max-width: 54rem;
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+}
+
+h1 {
+  margin: 0;
+  font-size: 1.75rem;
+}
+
+h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1.2rem;
+}
+
+h3 {
+  margin: 1.25rem 0 0.4rem;
+  font-size: 1rem;
+}
+
+h4 {
+  margin: 0 0 0.2rem;
+  font-size: 0.95rem;
+}
+
+.tagline {
+  margin: 0.35rem 0 1rem;
+  color: var(--muted);
+}
+
+.note {
+  margin: 0.25rem 0 0.75rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+section {
+  margin-top: 1.5rem;
+  padding: 1.25rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin: 0;
+}
+
+label {
+  font-size: 0.875rem;
+  color: var(--muted);
+  flex-basis: 100%;
+}
+
+label.inline {
+  flex-basis: auto;
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+input[type="text"],
+input[type="search"],
+textarea {
+  flex: 1 1 18rem;
+  padding: 0.5rem 0.6rem;
+  font: inherit;
+  color: inherit;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+textarea {
+  flex-basis: 100%;
+  resize: vertical;
+}
+
+input[type="file"] {
+  flex: 1 1 18rem;
+  font-size: 0.875rem;
+}
+
+button {
+  padding: 0.5rem 0.9rem;
+  font: inherit;
+  color: #fff;
+  background: var(--accent);
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+button:hover {
+  filter: brightness(1.12);
+}
+
+button:disabled {
+  background: var(--muted);
+  cursor: not-allowed;
+}
+
+td button {
+  padding: 0.2rem 0.5rem;
+  margin-right: 0.3rem;
+  font-size: 0.8rem;
+}
+
+#session {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+#who {
+  font-weight: 600;
+}
+
+.status {
+  min-height: 1.3rem;
+  margin: 0.6rem 0 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+
+.status.ok {
+  color: var(--ok);
+}
+
+.status.error,
+p.error {
+  color: var(--error);
+}
+
+table {
+  width: 100%;
+  margin-top: 0.75rem;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+th,
+td {
+  padding: 0.4rem 0.5rem;
+  text-align: left;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+#grocery td input {
+  width: 100%;
+  flex: none;
+}
+
+ol {
+  padding-left: 1.2rem;
+}
+
+#search-results li {
+  margin-bottom: 1rem;
+}
+
+#search-results p {
+  margin: 0.15rem 0;
+}
+
+pre {
+  padding: 0.75rem;
+  overflow-x: auto;
+  font-size: 0.8rem;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.blocked {
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--error);
+  background: #fef2f2;
+}
+
+footer {
+  margin-top: 2.5rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+a {
+  color: var(--accent);
+}

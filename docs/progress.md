@@ -21,8 +21,8 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 583 passing; `ruff check`, `ruff format --check` and `mypy` clean |
-| Branch | `main`, 18 pull requests merged |
+| Suite | 584 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Branch | `main`, 19 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
 | UI | Static Web App exists, has never been built or deployed |
@@ -44,11 +44,15 @@ before merging.
 |---|---|---|
 | 17 | **Document extraction**: photos and scanned PDFs through Document Intelligence (Phase 5) | **merged** 2026-12-22, `a300a61` |
 | 18 | **Per-user rate limiting** keyed on the Entra object id (finishes Phase 4) | **merged** 2026-12-22, `316f65a` |
-| 19 | **Content Safety** on user input and on retrieved recipe chunks (Phase 3) | in review |
-| 20 | Versioned prompts and offline agent evals (finishes Phase 3) | not started |
-| 21 | A UI that actually exercises the API: sign in, upload a photo, plan a week | not started |
-| 22 | Deploy the UI and the OCR account from the pipeline; verify end to end | not started |
+| 19 | **Content Safety** on user input and on retrieved recipe chunks (Phase 3) | **merged** 2026-12-22, `04b0061` |
+| 20 | **A UI that actually exercises the API**: sign in, upload a photo, plan a week | in review |
+| 21 | Apply the platform layer, deploy, and verify OCR end to end on the free tier | not started |
+| 22 | Versioned prompts and offline agent evals (finishes Phase 3) | not started |
 | 23 | README, ADRs and the write-up this project exists to be | not started |
+
+The last two swapped places on 2026-12-22. The UI came first because nothing
+else makes the thing demonstrable: offline evals improve a system nobody can
+look at, and the stated goal is a deployed application somebody can be shown.
 
 The ordering is not arbitrary. 17 to 20 are backend features that CI can prove
 on its own. 21 needs 17 to exist before there is anything worth showing. 22 is
@@ -418,6 +422,145 @@ is only as good as the page you read before writing it.** Two rounds of careful
 reasoning about an API's behaviour were worth less than five minutes with its
 documentation, and one of them had made the system strictly less safe than
 before the review that produced it.
+
+---
+
+## PR 20 - a UI that exercises the API
+
+**What it replaces.** `simple_ui/` was 281 lines of React behind Vite that
+rendered two states: a "Sign in with Microsoft" button, and "You are logged in"
+with a sign-out button. `/agent/run`, `/agent/stream`, `/agent/resume`, every
+rag route and both `PUT /users/me/...` routes had no caller anywhere in the
+repository. Deploying it proved the auth chain and nothing else.
+
+**What it is now.** Four files and a vendored library:
+
+```
+index.html   the markup, one section per thing the API does
+styles.css   moderate CSS - one column, system fonts, no framework
+app.js       MSAL sign-in, the API calls, the browser-side photo downscale
+config.js    where it points; regenerated at deploy time, committed blank
+vendor/      @azure/msal-browser 5.32.0, pinned and committed
+```
+
+It does allergies (`PUT /users/me/allergies`), upload with polling through
+`pending → processing → ocr → indexed`, retry, delete, search, and the planner
+including both of its human-in-the-loop stops - the clarifying question and the
+grocery review, with an edited quantity sent as an `edit` decision rather than
+an `approve`.
+
+**Three decisions worth the paragraph each.**
+
+*No build step.* There is no `package.json`. What is in the folder is what gets
+deployed, so the served page can be read in view-source and compared against
+the repository, and deploying is an upload rather than a build - which is also
+what let the deploy workflow take the UI over completely: it writes `config.js`
+from a Terraform output and uploads the folder, reading the Static Web App's
+deployment token with the identity it already has rather than holding it as a
+GitHub secret.
+
+*MSAL is vendored, not loaded from a CDN.* Nobody rebuilds a page that has no
+build step. A CDN reference with no integrity hash would let a third party
+change the script that handles the access tokens, under a page that otherwise
+never changes - so the library is committed, the version is in
+`vendor/README.md`, and `.gitattributes` stops line-ending conversion from
+changing its bytes, which is what makes it checkable against what npm
+published. (The first draft of this PR reached for a CDN with an SRI hash and
+got the hash wrong, which would have blocked the script outright. Vendoring has
+no hash to get wrong.)
+
+*`config.js` ships with the ids blank.* A plausible-looking placeholder fails
+with an Entra error about the application, which reads like a broken
+registration; a blank one makes the page refuse to start and name the missing
+key. The page checks the shape too - an `API_SCOPE` without a `/` in it signs
+in cleanly and then 401s every call, with the real reason
+(`InvalidAudienceError`) only in the server's log.
+
+**The browser-side downscale, which is the last of Phase 5.** F0 Document
+Intelligence refuses a file over 4 MB; a phone photo is routinely 3-8, and the
+API refuses those at upload rather than accepting one certain to fail in the
+worker. `app.js` reduces an image to 2048px on the long edge first, which turns
+that refusal into a successful read - 2048 being comfortably more than
+`prebuilt-read` needs for printed text. It only touches what a canvas can
+decode: a PDF re-encoded as an image would lose its text layer and start
+costing OCR pages, and a HEIC the browser cannot decode is sent as it is and
+may still be refused, which is honest rather than silently corrupting it.
+
+**What the first review found, and why it is the argument for reviewing a
+client against the server's schemas.** Two of the six were real bugs in the
+headline feature, and both came from reading `agent/graph_schemas.py` rather
+than the UI.
+
+`renderPlan` read `day.meals`. There is no such field: a `DayPlan` carries
+`day`, `breakfast`, `lunch` and `dinner`, and `meals()` is a Python method on
+the server's own model that never crosses the wire. So the array was always
+empty and **every day rendered as a heading with nothing under it** - the one
+output the application exists to produce, blank, with a correct response behind
+it and nothing erroring. `meal.meal_type` and `meal.servings` were invented in
+the same way, while `prep_minutes`, `notes` and the plan's `summary` were never
+shown at all.
+
+The grocery edit was worse than it looked. `groceryRows` flattened the server's
+`GroceryList` to `[name, quantity]` pairs and sent back `{name: "500"}` - and
+`build_grocery_list`'s review branch does `GroceryList.model_validate(edited)`.
+`GroceryList` has `extra="ignore"` and every field defaulted, so that dict
+**validates**, as a list with zero items: a user who edited one quantity would
+have had their entire grocery list silently emptied, logged as "User edited the
+grocery list to 0 item(s)". The row now carries its whole original item through
+the table and the edit is sent back as a real `GroceryList`, with the quantity
+kept numeric where it was numeric, and `already_in_pantry` and
+`estimated_total` carried across rather than dropped. `already_in_pantry` is
+also rendered now, which is what it is for - the schema says it is kept "so the
+user can see why something is missing", and dropping it turns a deliberate
+omission into what looks like a missing item.
+
+The other three: the workflow had an invented `SWA_CLI_DEPLOY_DRY_RUN`
+variable with a comment describing behaviour that does not happen when
+`--deployment-token` is passed; the deployment token was fetched with `az` and
+two new Terraform outputs when `ui_deployment_token` already existed three
+lines above; and `accessToken` returned an empty string while an auth redirect
+was still pending, which can send one `Authorization: Bearer ` and show advice
+about a misconfigured scope for an ordinary consent prompt.
+
+**What the second review found: the deployed-only bug.** `x-request-id` and
+`retry-after` both come back `null` from a cross-origin page. `fetch` exposes
+only the CORS-safelisted response headers, and `main.py` configured
+`CORSMiddleware` with origins, credentials, methods and request headers but no
+`expose_headers` - so the 429 hint rendered "retry after nulls" and the request
+id never appeared. It works locally and from curl, which is exactly how this
+survives: the deployed UI is the first cross-origin client this API has ever
+had. It matters past cosmetics, because `exceptions/handlers.py` sets that
+header so "a user can quote the one string that finds every log line for their
+request", and from a browser they could not.
+`test_the_two_headers_a_browser_is_meant_to_read_are_exposed` pins it, and
+writing that test caught a second version of the same mistake: the assertion
+was on a preflight at first, and `Access-Control-Expose-Headers` rides on the
+real response, not the `OPTIONS`.
+
+Three more. Polling cost **two** requests a tick - the document and a full
+table refresh - which is 60 a minute against an allowance of 120, and nothing
+stopped a second upload starting a second loop: two loops are at the cap, three
+are over it, and both wrote to the same status line. The table is refreshed
+only when the status changes now, and one poller at a time owns it. The upload
+button was the one long-running control on the page that did not disable
+itself, so a double-click on a slow connection meant two blobs, two queue
+messages and two pages of F0's ~500 a month. And the downscale's format
+allowlist named jpeg, png and webp while the file input accepts BMP and TIFF
+too, so a 9 MB bitmap Chrome can decode went up untouched and came back a 413;
+`createImageBitmap` already answers that question, and its `catch` is the
+fallback the list was duplicating.
+
+**What is verified and what is not.** The page was served and driven in a real
+browser. Both fixed paths were checked against payloads in the server's own
+shapes: a `WeekPlan` renders its days, meals, prep times, ingredients with
+units, notes and summary, and says "No meal planned" for an empty day; an
+edited quantity goes up as a complete `GroceryList` with `quantity: 500` as a
+number and every other field intact, while an untouched list goes up as
+`{"action": "approve"}`. After the second review: an upload that takes three
+clicks sends **one** request, and a poll that crosses one status change makes
+three document GETs and two table refreshes rather than three of each. Nothing here has yet talked to a running API or
+completed a sign-in - that is PR 21, which is also where the redirect URI gets
+registered by hand.
 
 ---
 

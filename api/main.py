@@ -66,6 +66,15 @@ def create_app(settings: Settings) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
+        # Without this a browser on another origin cannot *read* these two,
+        # whatever the response carries: fetch exposes only the CORS-safelisted
+        # headers, and neither of these is one. Both are set for a client to
+        # act on - `Retry-After` on a 429, and `X-Request-Id` on everything, so
+        # that "a user can quote the one string that finds every log line for
+        # their request" is true from a browser and not only from curl. It
+        # cannot be caught locally, where the UI and the API are usually the
+        # same origin or not cross-origin at all.
+        expose_headers=["X-Request-Id", "Retry-After"],
     )
 
     # Error bodies carry the request id, so a user can quote the one string

@@ -85,12 +85,33 @@ def test_openapi_schema_builds(client):
     assert "/recipes/search" in paths
 
 
-def test_cors_allows_the_vite_dev_server(client):
+def test_cors_allows_the_local_ui(client):
     response = client.options(
         "/health/live",
         headers={
-            "Origin": "http://localhost:5173",
+            "Origin": "http://localhost:3000",
             "Access-Control-Request-Method": "GET",
         },
     )
-    assert response.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    assert response.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_the_two_headers_a_browser_is_meant_to_read_are_exposed(client):
+    """Setting a header is not the same as letting a browser read it.
+
+    `fetch` exposes only the CORS-safelisted response headers, and neither of
+    these is one - so without `expose_headers` the deployed UI reads `null` for
+    both, while curl and a same-origin test client see them perfectly. Both
+    exist for a client to act on: `Retry-After` on a 429, and `X-Request-Id` on
+    everything, which is the whole "quote this one string and we can find every
+    log line for your request" story.
+    """
+    # A real request, not a preflight: `Access-Control-Expose-Headers` rides on
+    # the actual response. Asserting it on the OPTIONS would have passed for
+    # the wrong reason, or in this case failed for the right one.
+    response = client.get("/health/live", headers={"Origin": "http://localhost:3000"})
+    exposed = {
+        value.strip().lower()
+        for value in response.headers.get("access-control-expose-headers", "").split(",")
+    }
+    assert {"x-request-id", "retry-after"} <= exposed

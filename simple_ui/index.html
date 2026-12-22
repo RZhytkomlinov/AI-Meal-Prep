@@ -1,12 +1,209 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SSO Login</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Meal Prep</title>
+    <link rel="stylesheet" href="styles.css" />
+    <!--
+      MSAL is vendored, not loaded from a CDN. This page has no build step, so
+      nobody is rebuilding it after it ships: a CDN with no integrity hash
+      would let a third party change the script that holds the tokens, under a
+      page that never changes. `vendor/msal-browser.min.js` is
+      @azure/msal-browser 5.32.0 exactly as npm publishes it - see
+      vendor/README.md for how to replace it.
+    -->
+    <script src="vendor/msal-browser.min.js"></script>
+    <script src="config.js"></script>
   </head>
   <body>
-    <div id="root"></div>
-    <script type="module" src="/src/main.jsx"></script>
+    <header>
+      <h1>AI Meal Prep</h1>
+      <p class="tagline">
+        A week of meals from your own recipes, with allergies enforced in code
+        rather than in a prompt.
+      </p>
+      <div id="session">
+        <button id="sign-in" type="button">Sign in with Microsoft</button>
+        <span id="who" hidden></span>
+        <button id="sign-out" type="button" hidden>Sign out</button>
+      </div>
+      <p id="config-problem" class="error" hidden></p>
+    </header>
+
+    <main id="app" hidden>
+      <!-- 1. Allergies ---------------------------------------------------- -->
+      <section id="allergies-section">
+        <h2>Allergies</h2>
+        <p class="note">
+          Hard constraints, stored in the database and read by the server on
+          every run. They are not sent with a planning request, so a client
+          cannot leave one out.
+        </p>
+        <form id="allergies-form">
+          <label for="allergies-input">One per line, or comma separated</label>
+          <textarea
+            id="allergies-input"
+            rows="3"
+            placeholder="peanut&#10;shellfish"
+          ></textarea>
+          <button type="submit">Save allergies</button>
+        </form>
+        <p id="allergies-status" class="status" role="status"></p>
+      </section>
+
+      <!-- 2. Upload -------------------------------------------------------- -->
+      <section id="upload-section">
+        <h2>Your recipes</h2>
+        <p class="note">
+          A photo or a scanned PDF is read with Document Intelligence; anything
+          with a text layer is parsed directly and never reaches that service.
+          Upload returns 202 and this page polls for the result.
+        </p>
+        <form id="upload-form">
+          <input
+            type="file"
+            id="upload-input"
+            accept=".txt,.md,.pdf,.docx,.html,.htm,.jpg,.jpeg,.png,.tif,.tiff,.bmp,.heic,.heif"
+            required
+          />
+          <label class="inline">
+            <input type="checkbox" id="upload-public" />
+            Share publicly
+          </label>
+          <button type="submit" id="upload-submit">Upload</button>
+        </form>
+        <p id="upload-status" class="status" role="status"></p>
+        <table id="documents">
+          <thead>
+            <tr>
+              <th>File</th>
+              <th>Status</th>
+              <th>Title</th>
+              <th>Recipes</th>
+              <th>Chunks</th>
+              <th>OCR</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="documents-body"></tbody>
+        </table>
+        <p id="documents-empty" class="note">Nothing uploaded yet.</p>
+      </section>
+
+      <!-- 3. Search -------------------------------------------------------- -->
+      <section id="search-section">
+        <h2>Search your recipes</h2>
+        <p class="note">
+          Hybrid keyword and vector search over your own uploads. Your
+          allergies are excluded server-side.
+        </p>
+        <form id="search-form">
+          <input
+            type="search"
+            id="search-input"
+            placeholder="something with aubergine"
+            required
+          />
+          <label class="inline">
+            <input type="checkbox" id="search-public" />
+            Include public recipes
+          </label>
+          <button type="submit">Search</button>
+        </form>
+        <p id="search-status" class="status" role="status"></p>
+        <ol id="search-results"></ol>
+      </section>
+
+      <!-- 4. The agent ----------------------------------------------------- -->
+      <section id="agent-section">
+        <h2>Plan a week</h2>
+        <form id="agent-form">
+          <label for="agent-input">What do you want?</label>
+          <textarea
+            id="agent-input"
+            rows="3"
+            placeholder="Four dinners for two, nothing that takes over 40 minutes."
+          ></textarea>
+          <label class="inline">
+            <input type="checkbox" id="agent-public" />
+            Let it search public recipes too
+          </label>
+          <button type="submit" id="agent-run">Plan</button>
+        </form>
+        <p id="agent-status" class="status" role="status"></p>
+
+        <!-- The run suspends here, on a clarifying question. -->
+        <div id="clarify" hidden>
+          <h3>One question first</h3>
+          <p id="clarify-question"></p>
+          <form id="clarify-form">
+            <input type="text" id="clarify-answer" required />
+            <button type="submit">Answer</button>
+          </form>
+        </div>
+
+        <!-- Or here, on the grocery list, which waits for a human. -->
+        <div id="review" hidden>
+          <h3>Grocery list</h3>
+          <p class="note">
+            The run is suspended at this point and the plan is checkpointed.
+            Approving it, or editing a quantity and approving, is what finishes
+            it.
+          </p>
+          <p id="review-cost"></p>
+          <table id="grocery">
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Quantity</th>
+                <th>Unit</th>
+              </tr>
+            </thead>
+            <tbody id="grocery-body"></tbody>
+          </table>
+          <p id="review-pantry" class="note" hidden></p>
+          <button type="button" id="approve">Approve this list</button>
+        </div>
+
+        <div id="plan" hidden>
+          <h3>The week</h3>
+          <div id="plan-body"></div>
+          <h3 id="final-grocery-heading" hidden>Final grocery list</h3>
+          <table id="final-grocery" hidden>
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Quantity</th>
+                <th>Unit</th>
+              </tr>
+            </thead>
+            <tbody id="final-grocery-body"></tbody>
+          </table>
+          <p id="final-pantry" class="note" hidden></p>
+          <p id="citations" class="note"></p>
+        </div>
+
+        <div id="blocked" hidden class="blocked">
+          <h3>No plan was returned</h3>
+          <p id="blocked-reason"></p>
+          <p class="note">
+            The allergen guard fails closed: a plan it rejected is never
+            returned, and running out of retries ends the run with a reason and
+            no plan at all.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        <a href="https://github.com/RZhytkomlinov/AI-Meal-Prep"
+          >github.com/RZhytkomlinov/AI-Meal-Prep</a
+        >
+      </p>
+    </footer>
+
+    <script src="app.js"></script>
   </body>
 </html>

@@ -1,61 +1,76 @@
-# MSAL / Entra ID SSO Frontend
+# simple_ui
 
-A minimal React app (Vite) with a login page and a "you are logged in" screen,
-authenticating against Microsoft Entra ID via `@azure/msal-browser` / `@azure/msal-react`.
+The working client for the API: sign in, record allergies, upload a recipe
+(a photo included), search, and run the planner through both of its
+human-in-the-loop stops.
 
-## 1. What you need from Azure (Entra ID)
+Four files and a vendored library. **No build step, no `package.json`, no
+framework** - what is in this folder is what gets deployed, which is also why
+the deployed page can be read in a browser's view-source and compared with the
+repository.
 
-Register an app in **Entra ID > App registrations > New registration**, then collect:
+```
+index.html   the markup, one section per thing the API does
+styles.css   moderate CSS - one column, system fonts
+app.js       MSAL sign-in, the API calls, the browser-side photo downscale
+config.js    where it points; regenerated at deploy time, committed blank
+vendor/      @azure/msal-browser, pinned and committed (see vendor/README.md)
+```
 
-| Value | Where to find it |
-|---|---|
-| **Application (client) ID** | App registration > Overview |
-| **Directory (tenant) ID** | App registration > Overview |
-| **Redirect URI** | App registration > Authentication > "Single-page application" platform > Redirect URIs. Add `http://localhost:3000` for local dev, plus your production URL later. |
-
-When adding the redirect URI, choose platform type **Single-page application (SPA)** — not "Web" — so MSAL's browser-based auth flow (with PKCE) works correctly.
-
-Under **App registration > API permissions**, `User.Read` (Microsoft Graph, delegated) is usually added by default — that's enough for basic sign-in. Add more scopes there if your backend needs to call Graph or a custom API on the user's behalf.
-
-If your backend also needs to validate tokens itself, you'll separately need the tenant ID and client ID there too (and possibly to expose a custom API scope under "Expose an API" if the frontend should call your backend with an access token).
-
-## 2. Setup
+## Running it
 
 ```bash
-npm install
-cp .env.example .env
+cd simple_ui
+python -m http.server 3000
 ```
 
-Fill in `.env`:
+Then open **http://localhost:3000**, not `http://127.0.0.1:3000`. The port
+matters because `http://localhost:3000` is already registered as a SPA redirect
+URI on the **AIB2BSaaS Frontend** app registration, so local development needs
+nothing added by hand; the spelling matters because the two are different
+origins to both Entra and CORS, and `127.0.0.1` is in neither the registration
+nor the API's default `cors_origins`. Opening `index.html` as a `file://` URL
+does not work at all - MSAL needs an origin.
 
-```
-VITE_AZURE_CLIENT_ID=<application client id>
-VITE_AZURE_TENANT_ID=<directory tenant id>
-VITE_AZURE_REDIRECT_URI=http://localhost:3000
-```
+Then fill `config.js`:
 
-## 3. Run
+- `AZURE_CLIENT_ID` - the **UI's** registration (`AIB2BSaaS Frontend`), the one
+  that holds the redirect URIs. Not the API's, which holds none; asking Entra
+  to sign a browser in as the API registration is `AADSTS50011`, whose message
+  talks about redirect URIs and never mentions client ids.
+- `AZURE_TENANT_ID` and `API_SCOPE` - the same values `api/.env` holds as
+  `ENTRA_TENANT_ID` and `api://<ENTRA_CLIENT_ID>/access_as_user`. A wrong
+  scope signs in cleanly and then 401s every call, with the real reason
+  (`InvalidAudienceError`) only in the server's log.
+
+The page refuses to start and says which key is missing rather than failing at
+the first request, because that failure is otherwise indistinguishable from a
+broken deployment.
+
+For the deployed API, regenerate the whole file:
 
 ```bash
-npm run dev
+terraform -chdir=terraform/app output -raw ui_config_js > simple_ui/config.js
 ```
 
-Open http://localhost:3000. Click "Sign in with Microsoft" — a popup will handle the Entra ID login. On success you'll see "You are logged in".
+and add that `AZURE_REDIRECT_URI` to the frontend registration's SPA redirect
+URIs by hand - Terraform holds no Graph permissions.
 
-## 4. Backend call on fresh sign-in
+## What is worth knowing about `app.js`
 
-On sign-in, the app checks `sessionStorage` for an existing MSAL session (keys prefixed `msal.`). If there isn't one — i.e. this is a fresh login, not a page-refresh with an existing session — it silently acquires an access token and calls:
-
-```
-GET http://localhost:8000/auth
-Authorization: Bearer <access token>
-```
-
-The response is read as **plain text** (`res.text()`) and shown on the page under "You are logged in". Change `BACKEND_AUTH_URL` in `src/App.jsx` if your backend runs elsewhere, and make sure it validates the token as described earlier in this conversation (audience = your API's client ID, issued by your tenant) and has CORS enabled for `http://localhost:3000`.
-
-## 5. Notes
-
-- Uses `loginPopup` (no redirect page needed) — simplest for a single-page app.
-- Session persists via `sessionStorage` (clears when the browser tab closes). Change `cacheLocation` to `localStorage` in `src/authConfig.js` if you want it to persist across tabs/sessions.
-- To call your backend with the user's identity, use `instance.acquireTokenSilent(...)` to get an access token and send it as a `Bearer` token — your backend then validates it against the same tenant ID / client ID (or an exposed API scope).
-- For production, add your deployed URL as an additional SPA redirect URI in the Entra ID app registration.
+- **Photos are downscaled to 2048px before upload.** F0 Document Intelligence
+  refuses a file over 4 MB and a phone photo is routinely 3-8, so the API
+  rejects those at upload rather than accepting a file certain to fail in the
+  worker. The browser does it; nothing server-side re-encodes. A HEIC the
+  browser cannot decode is sent as-is, which is honest - this cannot fix what
+  it cannot read.
+- **A token is fetched per request**, from MSAL's cache, rather than held in a
+  variable. There is no copy of an access token in this page's own state.
+- **Errors name the request and quote the server.** This page is also the
+  diagnostic tool for the deployment: 401 is the audience, 403 a role, 429 the
+  rate limit, 503 a dependency - and guessing between them from a blank screen
+  is what made the first deploy take a day. A failed `fetch` says to check
+  `CORS_ORIGINS` and `/health/ready`, because that is what it usually is.
+- **One session id per page load**, so a reload starts a new conversation
+  rather than resuming a checkpointed run whose pending interrupt this page no
+  longer knows about.

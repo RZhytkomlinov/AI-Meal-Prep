@@ -222,7 +222,9 @@ stands; `CLAUDE.md` carries the operational detail.
   All three are fixed and written up in `CLAUDE.md`. The deployment now
   answers `{"ready": true}` on all five checks and 401s an unauthenticated
   request. Still to do: the Static Web App's origin must be registered by hand
-  as a SPA redirect URI, and the UI has never been built or deployed.
+  as a SPA redirect URI. The UI itself no longer has to be built - since #20 it
+  is static files, and the deploy workflow writes its `config.js` from a
+  Terraform output and uploads the folder - but it has never been uploaded.
 - GitHub Actions. **Half done:** `.github/workflows/ci.yml` runs lint, types
   and tests on every push to `main` and every pull request, in three parallel
   jobs, with no Azure and no secrets. `.github/workflows/deploy.yml` is now
@@ -342,11 +344,15 @@ of ingestion.
    **4 MB** against S0's 500 MB. So the page cap is a setting the worker
    checks, and a 30-page PDF fails its row with a readable reason instead of
    being silently truncated to two pages.
-3. **Downscale in the browser.** A phone photo is 3-8 MB and 4000px wide, and
-   `prebuilt-read` gains nothing above roughly 2000px on the long edge. A
-   canvas resize to 2048px at JPEG q0.8 lands at 300-600 KB: inside F0's cap,
-   cheaper to store, faster to upload on mobile data, and about one function
-   in `simple_ui`.
+3. ~~**Downscale in the browser.**~~ **Done 2026-12-22** (#20), and it was
+   about one function, as predicted - `downscaleImage` in `simple_ui/app.js`,
+   2048px on the long edge at JPEG q0.85. Two things the plan did not say. It
+   only touches what a canvas can *decode*: re-encoding a PDF as an image
+   would throw away its text layer and start costing OCR pages for a file that
+   needed none, and a HEIC the browser cannot decode is sent unchanged and may
+   still be refused - honest, rather than silently corrupted. And it returns
+   the original when re-encoding made the file *bigger*, which happens with an
+   already-optimised image.
 4. **Persist the OCR text before anything that can fail after it.** The worker
    already retries on `dequeue_count`, and as written every retry would
    re-bill the OCR. Writing the text back to blob as
