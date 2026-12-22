@@ -125,9 +125,14 @@ class FakeContainerClient:
 class FakeQueue:
     """In-memory stand-in for the ingestion queue."""
 
-    def __init__(self, fail_on_send: bool = False) -> None:
+    def __init__(self, fail_on_send: bool = False, fail_on_ping: bool = False) -> None:
         self.sent: list[Any] = []
         self.fail_on_send = fail_on_send
+        self.fail_on_ping = fail_on_ping
+
+    async def ping(self) -> None:
+        if self.fail_on_ping:
+            raise RuntimeError("queue unreachable")
 
     async def send(self, message: Any) -> None:
         if self.fail_on_send:

@@ -469,7 +469,16 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `Search Index Data Contributor` writes documents but cannot create an index,
   so `rags.index_schema` 403s with it alone; `Search Service Contributor`
   covers index management. `developer_principal_id` gets both, because it runs
-  that CLI. **The apps' managed identity gets only the first**, deliberately:
+  that CLI. **The apps' managed identity gets only the first**, deliberately -
+  and it did not have it at all until 2026-12-22, because
+  `app_index_data_contributor` was added to `search/main.tf` when the app
+  layer was written and **that layer was never re-applied**. The search layer
+  is the one that gets stood up and torn down, so it is also the one nobody
+  thinks to apply after editing it; the symptom is every worker ingestion
+  failing on `Operation returned an invalid status 'Forbidden'` at
+  `delete_chunks_by_blob`, the first data-plane call `index_document` makes,
+  while `/health/ready` reports search `ok`. **Apply `search/` whenever the
+  app identity changes**, not only when the service is recreated:
   the API queries and the worker writes documents, neither creates an index,
   and the index filter is what scopes a query to one user and enforces the
   allergen taxonomy - so index management is the last right to hand an
@@ -508,11 +517,35 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `AZURE_SQL_MI_ID= USE_DB_AUTH_MI=true AZURE_SQL_SERVER=... AZURE_SQL_DATABASE=... uv run alembic upgrade head`
   - an empty `mi_id` makes `AzureSQLTokenListener` fall back to
   `DefaultAzureCredential`, which picks up the `az` CLI login.
-- **`/health/ready` records the exception type and throws the message away.**
-  `checks[...] = f"error: {type(exc).__name__}"` turned a plain login failure
-  into a bare `InterfaceError`, which took an `az containerapp exec` and a
-  hand-written reproduction inside the container to identify. The endpoint is
-  public, so the message cannot simply be returned - but it should be logged.
+- **A readiness check that cannot fail is worse than none, and four of the
+  five could not.** `/health/ready` reported `ok` for cosmos, search, blob and
+  the queue whenever a *client object* existed - which happens at startup from
+  configuration alone and says nothing about whether the service answers or
+  the identity may call it - and ran `SELECT 1` for SQL, which any schema
+  answers. Both halves were then demonstrated on one afternoon, with the
+  endpoint returning 200 and every check green: the managed identity had no
+  `Search Index Data Contributor` assignment, so every data-plane call 403'd
+  and the worker abandoned each document after four attempts; and the database
+  was a migration behind, so every query naming `recipe_document.ocr_pages`
+  failed with "Invalid column name". Each dependency now makes one real
+  metadata call with the credential it would use for work - a document count,
+  a container HEAD, a Cosmos read, `get_queue_properties` - and SQL compares
+  `alembic_version` against `models/schema_version.py`. **The queue needs its
+  own call**: blob and queue are separate data planes with separate role
+  assignments, so a working blob says nothing about it. The checks run
+  concurrently, because five sequential round trips time out on a cold
+  serverless database before the other four are asked.
+  `EXPECTED_REVISION` is a constant rather than a lookup - finding alembic's
+  head at runtime means reading `alembic.ini` and `versions/` from inside the
+  container, which depends on the working directory - and
+  `test_the_expected_revision_is_alembics_head` reads that directory in CI so
+  the constant cannot go stale. **Add a migration, bump the constant**, in the
+  same change; `tests/test_readiness.py` fails loudly otherwise.
+  The failure message is logged and not returned: the endpoint is public, so
+  the body carries only the exception type. Returning nothing at all was the
+  older bug - a plain login failure arrived as a bare `InterfaceError` and
+  cost an `az containerapp exec` and a hand-written reproduction inside the
+  container to identify.
 - A teardown destroys the index and its documents. Rebuild with
   `python -m rags.index_schema` then `--ingest`; `.env` does not change.
 
@@ -701,25 +734,30 @@ lesson is the one this repository keeps relearning: **a green pipeline is
 evidence that Terraform agreed with itself, not that anything works.** Probe
 the thing - `/health/ready`, and a real query through the app's own engine.
 
-**One job remains before the deployment can sign anybody in**, and Terraform
-cannot do it because it holds no Graph permissions: the Static Web App's
-origin (`https://thankful-plant-0e5aad803.3.azurestaticapps.net`) has to be
-added by hand to the **`AIB2BSaaS Frontend`** registration's SPA redirect
-URIs. The other job is gone - the UI has no build step since #20, and the
-deploy workflow writes `config.js` from `ui_config_js` and uploads the folder
-to the Static Web App itself, reading the deployment token with the identity
-it already has rather than holding it as a secret. The UI has still never been
-uploaded.
+**The deployment is complete and was exercised end to end on 2026-12-22.**
+The Static Web App's origin is registered on the **`AIB2BSaaS Frontend`**
+registration's SPA redirect URIs, the UI is uploaded (the deploy workflow
+writes `config.js` from `ui_config_js` and uploads the folder itself, reading
+the deployment token with the identity it already has rather than holding it
+as a secret), and the served `config.js` carries the UI registration's client
+id, not the API's. `/health/ready` answers 200 with sql, cosmos, search, blob
+and the queue all ok - and that now means five real calls, not five
+constructed clients.
 
 **Phase 4 closed on 2026-12-22** with per-user rate limiting (#18), keyed on
 the Entra `oid` rather than the IP; the conventions section above says why
 each of its three design choices is the way it is. Phase 3 has tracing
 (Langfuse, #15) and keyless deployments, and is short Content Safety, offline
-agent evals and versioned prompts. **Phase 5's code landed 2026-12-22** (#17): photo and scanned-PDF
-upload through Document Intelligence `prebuilt-read`, called from the worker,
-with born-digital PDFs never reaching it. What is left of it is the
-browser-side downscale and applying the account so the deployed worker has an
-endpoint. `docs/implementation-plan.md` has the per-phase detail, including why
+agent evals and versioned prompts. **Phase 5 is finished.** Its code landed 2026-12-22 (#17): photo and
+scanned-PDF upload through Document Intelligence `prebuilt-read`, called from
+the worker, with born-digital PDFs never reaching it. The browser-side
+downscale came with the UI (#20), and the F0 account was applied the same day
+- after which a photo of a recipe was read by the **deployed** worker at 0.993
+mean confidence, chunked into three, tagged `egg, gluten, milk, tree nut`,
+embedded, indexed and retrieved, and then deleted together with its cached
+transcription. Document extraction is not "written and tested statically" any
+more; it has run against the free tier, twice, and the second time cost
+nothing because the blob cache answered. `docs/implementation-plan.md` has the per-phase detail, including why
 `prebuilt-read` beats both gpt-4o vision and Tesseract here; the retrieval
 notes above carry what F0's two-page cap means for the code.
 
@@ -730,7 +768,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 584 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 596 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

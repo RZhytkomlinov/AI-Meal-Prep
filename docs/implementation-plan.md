@@ -1,11 +1,15 @@
 # Implementation plan
 
 Six phases from "imports crash" to "deployed, evaluated and on a resume".
-Phases 0 to 2 and 4 are complete - all three Terraform layers are applied, the
-deployment has been stood up by its own pipeline, CI runs, the logs are
-structured and requests are rate-limited per user - while Phase 3 has
-barely started, so the two have interleaved rather than running in order. Each bullet below says where it
-stands; `CLAUDE.md` carries the operational detail.
+Phases 0 to 2, 4 and 5 are complete - all three Terraform layers are applied,
+the deployment has been stood up by its own pipeline and then *used*, CI runs,
+the logs are structured, requests are rate-limited per user, and a photo of a
+recipe is read by the deployed worker and retrievable with its allergens.
+Phase 3 is most of the way: tracing and Content Safety are in, versioned
+prompts and offline agent evals are not. So the phases have interleaved rather
+than running in order. Each bullet below says where it stands; `CLAUDE.md`
+carries the operational detail, and `docs/progress.md` is the pull-request by
+pull-request record a cold session should read first.
 
 ## Phase 0 - Foundation (done)
 
@@ -107,7 +111,7 @@ stands; `CLAUDE.md` carries the operational detail.
   review path with `interrupt()` stubbed, ingredient extraction and pantry
   matching, and MCP identity on both the client and the server side.
 
-## Phase 3 - quality, safety, observability (~1.5 weeks, barely started)
+## Phase 3 - quality, safety, observability (tracing and safety done)
 
 - ~~Chat and embedding deployments, keyless.~~ **Done**, though not in a
   Foundry project: they are on a classic `kind: OpenAI` account, which cannot
@@ -278,16 +282,19 @@ stands; `CLAUDE.md` carries the operational detail.
   instead, there being no request to inherit one from. ~~Upload size limits~~ already shipped in Phase 1:
   `ingestion.max_upload_bytes`, enforced in `recipe_service.py`.
 
-## Phase 5 - Photo and scanned-PDF upload, with OCR (code done 2026-12-22)
+## Phase 5 - Photo and scanned-PDF upload, with OCR (done 2026-12-22)
 
 "Take a photo of a recipe" is the upload a phone user actually reaches for, and
 nothing here supported it. The pipeline accepted PDF, DOCX, HTML, Markdown and
 text, but every one of those paths assumes a text layer; a photo of a cookbook
 page and a scanned PDF both have none, so they were refused at upload or
 indexed as an empty document. Azure Document Intelligence's `prebuilt-read`
-closes that, and it is **built as described below** - the code landed on
-2026-12-22, and `docs/progress.md` carries what is left (the browser-side
-downscale, and applying the account so the deployed worker has an endpoint).
+closes that, and it is **built as described below and finished**. The code
+landed on 2026-12-22 (#17), the browser-side downscale came with the UI (#20),
+and the F0 account was applied the same day - after which the **deployed**
+worker read a photographed recipe at 0.993 mean confidence, tagged it
+`egg, gluten, milk, tree nut`, indexed it and served it back from a search.
+`docs/progress.md` has the run.
 
 One thing the plan did not say and the build settled. The signal that a file
 needs OCR is an exception, `NeedsOcr`, raised by the pure parser and caught at

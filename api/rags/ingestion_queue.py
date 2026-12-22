@@ -77,6 +77,16 @@ class QueueBackend(Protocol):
     async def abandon(self, received: ReceivedMessage) -> None: ...
     async def aclose(self) -> None: ...
 
+    async def ping(self) -> None:
+        """Raise if the queue cannot be reached with the credential in hand.
+
+        Readiness needs a call that exercises the data plane. Blob and queue
+        are separate data planes with separate role assignments - `Storage Blob
+        Data Contributor` does not grant `Storage Queue Data Contributor` - so
+        a working blob says nothing about this, and the failure it would hide
+        is an upload accepted by the API that no worker ever hears about.
+        """
+
 
 # --- Azure Storage Queue ---------------------------------------------------
 
@@ -115,6 +125,9 @@ class StorageQueueBackend:
                 logger.debug("create_queue: %s", exc)
 
         return cls(client, visibility_timeout=settings.ingestion.visibility_timeout_seconds)
+
+    async def ping(self) -> None:
+        await self._client.get_queue_properties()
 
     async def send(self, message: IngestionMessage) -> None:
         await self._client.send_message(message.to_json())
@@ -160,6 +173,9 @@ class StorageQueueBackend:
 class InProcessQueueBackend:
     def __init__(self) -> None:
         self._queue: asyncio.Queue[tuple[IngestionMessage, int]] = asyncio.Queue()
+
+    async def ping(self) -> None:
+        """Always reachable: it is an ``asyncio.Queue`` in this process."""
 
     async def send(self, message: IngestionMessage) -> None:
         await self._queue.put((message, 1))
