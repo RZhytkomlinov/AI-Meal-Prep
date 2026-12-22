@@ -917,3 +917,80 @@ and a duplicate name would have the second run resume the first's checkpoint
 and report its plan without running its own replies. A test pins it.
 
 623 passing, ruff and mypy clean.
+
+---
+
+## PR #23 - the README and ten ADRs (2026-12-22)
+
+Branch `claude/pr23-readme-adrs`. No code: the front door and the reasoning,
+which were the last two things standing between "finished" and "legible".
+
+### The README was the stalest file in the repository
+
+It said **"Status: Phases 0-2 of 5 complete"** while all six were done. It drew
+a React client that had been deleted, named Azure AI Foundry for an account
+that is a classic `kind: OpenAI` one, told a reader to run
+`npm install && npm run dev` in a folder with no `package.json`, and listed two
+`xfail(strict=True)` tests as "defects on purpose" that had been ordinary
+passing tests for weeks. It mentioned neither OCR, Content Safety, rate
+limiting, the deployment, the agent eval, versioned prompts, observability nor
+CI.
+
+That is four merged pull requests' worth of drift, and it is worth being
+precise about why none of them caught it: **nothing in a diff points at the
+README.** `CLAUDE.md`, the plan and the progress record are updated every time
+because the convention names them and because a reviewer can see the code they
+describe. A claim in the README is only wrong relative to a fact somewhere
+else. So the convention now names it too, with the test being a claim rather
+than a file: a phase, a count, a number, a technology, a command.
+
+The rewrite leads with the five things worth reading the code for, each linked
+to its ADR, and ends with the section this project earns more honestly than any
+feature list - *a green check at one layer says nothing about the layer below
+it*, with the three times that bit, each linked to where it is written up.
+
+### Ten ADRs
+
+`docs/adr/` held one record, from 2026-12-08. The reasoning for everything
+since lived in `CLAUDE.md`, where several decisions had grown to three or four
+paragraphs - which is the signal that they are records rather than conventions.
+
+| | |
+|---|---|
+| 0002 | The allergen guard is deterministic code, and it fails closed |
+| 0003 | Identity and retrieval scope never travel as model arguments |
+| 0004 | Ingestion is asynchronous, and OCR is a fallback inside it |
+| 0005 | Rate limiting is a dependency, keyed on the Entra `oid` |
+| 0006 | Three Terraform layers, each named for its contents |
+| 0007 | LLM tracing is Langfuse, on a TracerProvider of its own |
+| 0008 | Readiness makes real calls, and only SQL gates traffic |
+| 0009 | The agent eval scripts the model, and gates every push |
+| 0010 | The client has no build step, and MSAL is vendored |
+
+Two of them (0007 and 0009) are marked as **superseding the implementation
+plan**, which is the point of keeping them separate from it: the plan said
+Foundry tracing into App Insights and a scheduled live-model eval, and both
+were reversed for reasons that deserve to be readable without diffing a
+document against itself.
+
+The selection rule is written at the top of `docs/adr/README.md`: one file per
+decision where a reasonable engineer would have chosen otherwise, or where this
+project *did* choose otherwise first. That excludes most of `CLAUDE.md`, which
+is conventions and operational facts, and it is why there are ten rather than
+forty.
+
+### And a check, rather than a promise
+
+`tests/test_docs.py` is the part that stops this recurring. It is narrow on
+purpose - these are the only two things about prose a machine can know are
+wrong - but both are exactly what rotted: every relative link in the README,
+`CLAUDE.md` and `docs/` must resolve, the ADR index must list every ADR, and
+the README and `CLAUDE.md` must not disagree about the test count.
+
+The count is checked for *agreement*, not against the live suite: collecting it
+from inside a test is circular, and a number one out is not a defect - but two
+files quoting different numbers is the state that makes a reader distrust both.
+It caught itself immediately, since adding these 18 tests moved the count from
+623 to 641 in two files.
+
+641 passing, ruff and mypy clean.

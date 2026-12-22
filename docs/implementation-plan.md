@@ -6,7 +6,9 @@ the deployment has been stood up by its own pipeline and then *used*, CI runs,
 the logs are structured, requests are rate-limited per user, and a photo of a
 recipe is read by the deployed worker and retrievable with its allergens.
 **Phase 3 closed on 2026-12-22** with versioned prompts and the offline agent
-eval, so all six phases are complete. They interleaved rather than running in
+eval, so all six phases are complete. The reasoning that outgrew these bullets
+now lives in `docs/adr/` - ten records, two of which supersede decisions taken
+here (tracing, and how the agent eval works). They interleaved rather than running in
 order. Each bullet below says where it stands; `CLAUDE.md`
 carries the operational detail, and `docs/progress.md` is the pull-request by
 pull-request record a cold session should read first.

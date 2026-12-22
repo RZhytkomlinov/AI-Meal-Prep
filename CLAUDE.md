@@ -29,7 +29,7 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   tests/              pytest; no Azure needed
 simple_ui/            the client: static HTML/CSS/JS, MSAL, no build step
 terraform/            platform/, search/ and app/ layers; see its README
-docs/                 architecture notes, Azure inventory, ADRs
+docs/                 progress record, the plan, Azure inventory, ten ADRs
 ```
 
 ## Commands
@@ -91,6 +91,16 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   that bite, `docs/implementation-plan.md` is the phases and their reasoning,
   `docs/progress.md` is where the work has got to, PR by PR, with dates. A
   cold session reads the last one first.
+  Two more files exist and are **not** on that list, because they are not
+  per-pull-request. `README.md` is the front door and goes stale invisibly -
+  it claimed "Phases 0-2 of 5", a React client and two `xfail` defects for four
+  merged pull requests after each stopped being true, and nothing in a diff
+  points at it. Check it whenever a *claim* changes: a phase, a count, a
+  number, a technology, a command. And `docs/adr/` is one file per contested
+  decision, added when a decision is taken rather than when code moves; an ADR
+  is superseded rather than edited, and two of the ten already supersede the
+  plan. If a reason is worth three paragraphs in `CLAUDE.md`, it is an ADR, and
+  `CLAUDE.md` should carry the operational half with a link.
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
 - **One Python version, everywhere.** `api/.python-version` pins 3.12 and
@@ -871,7 +881,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 623 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 641 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
