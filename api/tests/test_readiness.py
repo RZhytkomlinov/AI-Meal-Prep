@@ -9,6 +9,7 @@ behind - both sailed past the previous version of this endpoint with a 200.
 
 from __future__ import annotations
 
+import asyncio
 import pathlib
 import re
 
@@ -378,3 +379,82 @@ def test_the_expected_revision_is_alembics_head():
         f"{EXPECTED_REVISION}. Update the constant in the same change as the "
         "migration, or a deployed replica will refuse traffic it could serve."
     )
+
+
+def test_every_required_check_exists():
+    """`REQUIRED` names keys of `CHECKS`, or the handler raises `KeyError`.
+
+    A rename would turn the one endpoint that explains an outage into a 500
+    that explains nothing - and it would look like an application crash
+    rather than a one-word typo.
+    """
+    assert set(health.REQUIRED) <= set(health.CHECKS)
+
+
+def test_a_hanging_dependency_does_not_hold_the_probe():
+    """Failing is handled; hanging is the shape an Azure incident takes.
+
+    No client here sets a timeout, so azure-core's default read timeout of 300
+    seconds applies. Without a deadline the whole round waits, the platform's
+    five-second probe times out, and after twelve of those the replica leaves
+    the load balancer - which is exactly what `REQUIRED` exists to prevent,
+    arriving by a route `REQUIRED` cannot see.
+    """
+
+    class _HangingSearch:
+        async def get_document_count(self) -> int:
+            await asyncio.sleep(30)
+            raise AssertionError("should have been cut off")
+
+    external = _FakeExternal(
+        database=_FakeDatabase(EXPECTED_REVISION),
+        clients=_FakeClients(search=_HangingSearch()),
+    )
+    health.CHECK_TIMEOUT_SECONDS = 0.05
+    try:
+        response = _client(external).get("/health/ready")
+    finally:
+        health.CHECK_TIMEOUT_SECONDS = 3.0
+
+    # Answered at all, which is the point - and said what was wrong.
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ready"] is True, "a hung non-required dependency must not hold traffic back"
+    assert body["degraded"] is True
+    assert body["checks"]["search"] == "error: TimeoutError"
+
+
+def test_a_hanging_required_dependency_is_not_ready():
+    class _HangingDatabase:
+        def session(self):
+            raise AssertionError("not reached")
+
+    async def _hang(external):
+        await asyncio.sleep(30)
+        return "ok"
+
+    original = health.CHECKS["sql"]
+    health.CHECKS["sql"] = _hang
+    health.CHECK_TIMEOUT_SECONDS = 0.05
+    try:
+        response = _client(_FakeExternal(database=_HangingDatabase())).get("/health/ready")
+    finally:
+        health.CHECKS["sql"] = original
+        health.CHECK_TIMEOUT_SECONDS = 3.0
+
+    assert response.status_code == 503
+    assert response.json()["checks"]["sql"] == "error: TimeoutError"
+
+
+def test_a_schema_behind_its_image_warns_once(caplog):
+    """A forgotten migration lasts hours; it must not log once per probe."""
+    external = _FakeExternal(database=_FakeDatabase("b2c3d4e5f6a7"))
+    client = _client(external)
+    with caplog.at_level("WARNING", logger="app.health"):
+        for _ in range(4):
+            health._cache = None
+            assert client.get("/health/ready").status_code == 503
+
+    warnings = [r for r in caplog.records if r.name == "app.health"]
+    assert len(warnings) == 1, "the schema warning repeated on every probe"
+    assert "b2c3d4e5f6a7" in warnings[0].getMessage()

@@ -710,7 +710,25 @@ it is logged on the transition now; and the names and the `gather` call were
 two hand-aligned sequences where a permutation would have reported every
 dependency under the wrong name with nothing failing, so they are one dict.
 
-18 tests added in all; 602 passing, ruff and mypy clean.
+### What the second review found
+
+One important, and it was the hole in the first review's own fix. **Failing
+was handled; hanging was not.** No Azure client here sets a timeout, so
+azure-core's default read timeout of 300 seconds applies - and a connection
+accepted and never answered is the usual shape of a cloud incident. One hung
+dependency would hold the whole round past the probe's five-second timeout,
+and twelve of those drop the replica out of the load balancer: exactly what
+`REQUIRED = ("sql",)` was added to prevent, arriving by a route `REQUIRED`
+cannot see, and with the lock held so every queued request waits with it.
+Each check now has a three-second deadline and a timeout counts as that
+check's error.
+
+Two nits, both consistency gaps in the first round of fixes: the schema
+warnings still logged on every probe while exceptions had been quietened, and
+`REQUIRED` indexed `CHECKS` directly, so renaming a key would answer 500 from
+the one endpoint whose job is to explain an outage.
+
+22 tests added in all; 606 passing, ruff and mypy clean.
 
 ### Still a person's job
 

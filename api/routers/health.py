@@ -58,6 +58,16 @@ application offline, and that a rollback could never become ready again. Only
 a database *behind* this code breaks queries, and "behind" means the
 database's revision is one this image has a migration file for.
 
+**A check that hangs is a check that failed.** None of these clients sets a
+timeout, so azure-core's default read timeout of 300 seconds applies, and one
+dependency that accepts a connection and never answers would hold the whole
+round - past the probe's own five-second timeout, and with the lock held, so
+every queued request waits with it. Each check therefore gets
+``CHECK_TIMEOUT_SECONDS``. Without it, "only SQL gates traffic" is a promise
+the code cannot keep: a hung search service takes the replica out of the load
+balancer just as surely as a required one, and does it without ever producing
+an error to attribute it to.
+
 The failure message is logged rather than returned. The endpoint is public, so
 the body says only which dependency failed and with what exception type -
 enough to tell a 403 from a timeout - while the line that actually names the
@@ -97,8 +107,30 @@ NOT_CONFIGURED = "not configured"
 # flood of anonymous requests is collapsed into one round of real calls.
 CACHE_SECONDS = 5.0
 
+# How long any one check may take before it is called failed.
+#
+# Failing is handled; *hanging* is the shape an Azure incident usually takes -
+# a connection accepted and never answered - and none of these clients sets a
+# timeout, so azure-core's default read timeout of 300 seconds applies. Without
+# a deadline here, one hung dependency holds the whole round, the probe times
+# out at its own five seconds, and after twelve of those Container Apps drops
+# the replica out of the load balancer: exactly what `REQUIRED` exists to
+# prevent, arriving by a route `REQUIRED` cannot see. It also leaves the lock
+# held, so every queued request waits with it - on an endpoint that is public,
+# unauthenticated and deliberately unlimited.
+#
+# Three seconds, comfortably inside the probe's five, and generous for a
+# metadata call. The one dependency that legitimately takes longer is a paused
+# serverless database waking up, and that is what the probe's twelve-failure
+# grace is for: it reports `error: TimeoutError`, and the next probe finds it
+# awake.
+CHECK_TIMEOUT_SECONDS = 3.0
+
 # Which dependency decides whether this replica gets traffic. See the module
-# docstring: everything else is reported, not enforced.
+# docstring: everything else is reported, not enforced. Every name here must
+# be a key of `CHECKS`, which `test_every_required_check_exists` pins -
+# `checks[name]` would otherwise raise `KeyError` inside the handler and turn
+# the one endpoint that explains an outage into a 500 that explains nothing.
 REQUIRED = ("sql",)
 
 # Dependencies whose check is currently failing, so the traceback is logged on
@@ -114,6 +146,18 @@ def _failure(name: str, exc: Exception) -> str:
         "Readiness check %s failed: %s", name, exc, exc_info=first, extra={"check": name}
     )
     return f"error: {type(exc).__name__}"
+
+
+def _warn_once(name: str, message: str, *args: object) -> None:
+    """Warn the first time a check starts failing this way, then stay quiet.
+
+    Same reasoning as the traceback rule in ``_failure``, for the failures
+    that are not exceptions. ``_recovered`` clears the flag, so the next
+    occurrence after a recovery is reported again.
+    """
+    if name not in _failing:
+        logger.warning(message, *args, extra={"check": name})
+    _failing.add(name)
 
 
 def _recovered(name: str) -> None:
@@ -140,14 +184,20 @@ async def _check_sql(external: ExternalServices) -> str:
         return _failure("sql", exc)
 
     if revision is None:
-        logger.warning("Readiness check sql: the database has no alembic_version row")
+        _warn_once("sql", "Readiness check sql: the database has no alembic_version row")
         return "error: SchemaNotMigrated"
     if revision != EXPECTED_REVISION:
         if revision in KNOWN_REVISIONS:
             # Behind: this image has a migration file for where the database
             # is, so columns this code names do not exist there yet and every
             # request that touches them is a 500. Hold traffic back.
-            logger.warning(
+            #
+            # Once, not every probe: a forgotten migration is a state that
+            # lasts hours, and at one probe per ten seconds that is ~8,600
+            # identical lines a day against the same allowance the traceback
+            # rule above is protecting.
+            _warn_once(
+                "sql",
                 "Readiness check sql: schema is at %s, this code expects %s",
                 revision,
                 EXPECTED_REVISION,
@@ -225,6 +275,14 @@ _cache: tuple[float, dict[str, str]] | None = None
 _lock = asyncio.Lock()
 
 
+async def _with_deadline(name: str, external: ExternalServices) -> str:
+    """Run one check, or call it failed if it does not answer in time."""
+    try:
+        return await asyncio.wait_for(CHECKS[name](external), CHECK_TIMEOUT_SECONDS)
+    except TimeoutError as exc:
+        return _failure(name, exc)
+
+
 async def run_checks(external: ExternalServices) -> dict[str, str]:
     """Every check, concurrently, at most once per ``CACHE_SECONDS``.
 
@@ -248,7 +306,7 @@ async def run_checks(external: ExternalServices) -> dict[str, str]:
             return cached[1]
 
         names = list(CHECKS)
-        results = await asyncio.gather(*(CHECKS[name](external) for name in names))
+        results = await asyncio.gather(*(_with_deadline(name, external) for name in names))
         checks = dict(zip(names, results, strict=True))
         for name, result in checks.items():
             if not result.startswith("error"):

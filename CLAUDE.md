@@ -562,6 +562,14 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   container, which depends on the working directory. Two tests read that
   directory in CI instead, so neither the head nor the revision list can go
   stale. **Add a migration, update both**, in the same change.
+  **A check that hangs is a check that failed.** No Azure client here sets a
+  timeout, so azure-core's default read timeout of 300 seconds applies, and a
+  connection accepted and never answered - the usual shape of an incident -
+  would hold the whole round past the probe's own five seconds, with the lock
+  held so every queued request waits too. `CHECK_TIMEOUT_SECONDS` (3s) is what
+  makes "only SQL gates traffic" a promise the code can keep; without it a
+  hung search service drops the replica just as surely as a required one, and
+  leaves no error to attribute it to.
   The failure message is logged and not returned: the endpoint is public, so
   the body carries only the exception type. The traceback is logged on the
   transition into failure and not on every repeat - at one probe per ten
@@ -792,7 +800,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 602 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 606 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
