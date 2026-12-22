@@ -10,9 +10,11 @@ for unauthenticated requests.
 
 ``main.py`` attaches the default allowance to every authenticated router, so
 "which routes are limited" is one list in one place. The expensive allowance is
-attached where the cost is - the agent router in ``main.py``, and the two
-recipe routes that spend embeddings and OCR pages in ``routers/rag.py`` -
-because it is a property of the individual route rather than of the group.
+attached per route, where the cost is: ``/agent/run`` and ``/agent/stream`` in
+``routers/agent.py``, and upload and retry in ``routers/rag.py``. Per route and
+not per router, because ``/agent/resume`` belongs to the agent router and costs
+nothing - it carries the grocery list the user already confirmed - and refusing
+it would strand a checkpointed plan the user has already spent tokens on.
 """
 
 from __future__ import annotations

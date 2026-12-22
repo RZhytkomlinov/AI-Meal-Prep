@@ -275,6 +275,38 @@ def test_a_429_carries_retry_after(limited_app):
     assert response.headers["X-RateLimit-Policy"] == "default"
 
 
+@pytest.fixture
+def generous_default_app(settings, monkeypatch):
+    """One expensive slot, a general allowance nobody will reach. Separates
+    "refused because the route is costly" from "refused because you have made
+    a lot of requests", which the tight fixture above cannot."""
+    monkeypatch.setattr(settings.rate_limit, "enabled", True)
+    monkeypatch.setattr(settings.rate_limit, "default_requests", 1000)
+    monkeypatch.setattr(settings.rate_limit, "expensive_requests", 1)
+
+    app = create_app(settings)
+    app.dependency_overrides[get_token_claims] = lambda: {"oid": "object-id"}
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client
+
+
+def test_resume_is_not_charged_the_expensive_allowance(generous_default_app):
+    """A resume carries the grocery list the user confirmed and regenerates
+    nothing, so it must stay reachable after the expensive allowance is gone -
+    otherwise a user is refused the step that finishes work they have already
+    spent tokens on, and a checkpointed plan becomes uncollectable."""
+    generous_default_app.post("/agent/run", json={"request": "a week of dinners"})
+    spent = generous_default_app.post("/agent/run", json={"request": "more"})
+    assert spent.status_code == 429
+
+    resumed = generous_default_app.post(
+        "/agent/resume",
+        json={"session_id": "s", "decision": {"action": "approve"}},
+    )
+
+    assert resumed.status_code != 429
+
+
 def test_the_expensive_allowance_is_smaller_and_separate(limited_app):
     """One agent run is permitted, and it spends a slot from the general
     allowance too - a caller who has exhausted that must not reach the costly
@@ -320,3 +352,23 @@ def test_nothing_is_counted_while_it_is_off(settings):
     with TestClient(app, raise_server_exceptions=False) as client:
         for _ in range(50):
             assert client.get("/recipes").status_code != 429
+
+
+def test_the_429_declares_the_length_it_actually_sends(limited_app):
+    """`exceptions/handlers.py` rebuilds an HTTPException's response to add
+    `request_id` to the body, carrying the original's headers over so
+    `Retry-After` survives. `Content-Length` must NOT come with them: it
+    describes FastAPI's shorter body, Starlette does not recompute one that was
+    supplied, and h11 then refuses the extra bytes - so the body is dropped and
+    the client is left waiting for a length that never arrives. The ASGI test
+    client does not enforce the header, which is why this asserts on it
+    directly rather than on a parse failure."""
+    for _ in range(2):
+        limited_app.get("/recipes")
+
+    response = limited_app.get("/recipes")
+
+    assert response.status_code == 429
+    assert int(response.headers["content-length"]) == len(response.content)
+    # And the header a client acts on still came across.
+    assert "Retry-After" in response.headers

@@ -159,7 +159,16 @@ class RateLimiter:
             self._windows[entry] = window
             if len(self._windows) > self._max_tracked_keys:
                 evicted, _ = self._windows.popitem(last=False)
-                logger.info("Rate-limit table full; evicted %s", evicted[0])
+                # The key is not logged - it is an Entra object id, and a log
+                # store is a durable place for one. What an operator needs is
+                # the churn: which policy's table is full and how many entries
+                # it is holding, so `RATE_LIMIT_MAX_TRACKED_KEYS` can be sized.
+                logger.info(
+                    "Rate-limit table full for policy %s; evicted the least recently "
+                    "seen key, %d tracked",
+                    evicted[0],
+                    len(self._windows),
+                )
         else:
             self._windows.move_to_end(entry)
         return window

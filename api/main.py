@@ -13,10 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app_lifespan import lifespan
 from config.settings import Settings, get_settings
-from dependencies.rate_limit_deps import (
-    enforce_default_rate_limit,
-    enforce_expensive_rate_limit,
-)
+from dependencies.rate_limit_deps import enforce_default_rate_limit
 from exceptions.handlers import register_error_handlers
 from middleware import RequestMetadataMiddleware
 from observability.logger import configure_logging
@@ -88,12 +85,11 @@ def create_app(settings: Settings) -> FastAPI:
     app.include_router(auth.router, dependencies=limited)
     app.include_router(user.router, dependencies=limited)
     app.include_router(rag.router, dependencies=limited)
-    # The agent is the most expensive thing here - every run is LLM tokens, and
-    # /agent/stream holds a connection open while it spends them - so the whole
-    # router carries the small allowance as well as the general one. The two
-    # recipe routes that spend money declare it themselves, in routers/rag.py,
-    # because there it is a property of the route and not of the group.
-    app.include_router(agent.router, dependencies=[*limited, Depends(enforce_expensive_rate_limit)])
+    # The agent router gets the general allowance here and declares the small
+    # one per route, in routers/agent.py: /run and /stream spend LLM tokens,
+    # /resume spends nothing and must stay reachable so a user can collect a
+    # plan they have already paid for. The same split applies in routers/rag.py.
+    app.include_router(agent.router, dependencies=limited)
 
     return app
 

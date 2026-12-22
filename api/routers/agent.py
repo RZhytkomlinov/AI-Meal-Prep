@@ -39,6 +39,7 @@ from agent.persistence import recall
 from agent.state import MealPlanState
 from dependencies.auth_deps import get_current_user
 from dependencies.db_deps import get_agent_store, get_graph
+from dependencies.rate_limit_deps import enforce_expensive_rate_limit
 from dependencies.recipe_deps import get_recipe_retriever
 from dependencies.service_deps import get_agent_context_repo
 from models.user import User
@@ -223,7 +224,15 @@ async def _persist(
         logger.exception("Could not persist the run for user %s", user.id)
 
 
-@router.post("/run", response_model=RunResponse, summary="Start a planning run")
+@router.post(
+    "/run",
+    response_model=RunResponse,
+    # A run is the expensive half: several LLM calls, and a retry of the
+    # generate node on every guard rejection. `/resume` deliberately does not
+    # carry this - see the note on it below.
+    dependencies=[Depends(enforce_expensive_rate_limit)],
+    summary="Start a planning run",
+)
 async def run_agent(
     payload: RunRequest,
     user: User = Depends(get_current_user),
@@ -249,6 +258,11 @@ async def run_agent(
     return _to_response(payload.session_id, result)
 
 
+# Only the router's general allowance, deliberately. A resume carries the
+# grocery list the user confirmed or edited and regenerates nothing, so it is
+# the cheap half of a run - and rationing it against the same budget as the
+# expensive half would refuse somebody the step that *finishes* work they have
+# already spent tokens on, leaving a checkpointed plan they cannot collect.
 @router.post("/resume", response_model=RunResponse, summary="Resume a suspended run")
 async def resume_agent(
     payload: ResumeRequest,
@@ -281,7 +295,12 @@ async def resume_agent(
     return _to_response(payload.session_id, result)
 
 
-@router.post("/stream", summary="Start a planning run, streamed over SSE")
+@router.post(
+    "/stream",
+    # Same work as `/run`, plus a held-open connection while it spends.
+    dependencies=[Depends(enforce_expensive_rate_limit)],
+    summary="Start a planning run, streamed over SSE",
+)
 async def stream_agent(
     payload: RunRequest,
     user: User = Depends(get_current_user),

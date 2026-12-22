@@ -82,9 +82,13 @@ def _to_response(query: str, outcome: SearchOutcome) -> RecipeSearchResponse:
     response_model=UploadAccepted,
     status_code=status.HTTP_202_ACCEPTED,
     # Every accepted upload costs embeddings and may cost an OCR page, so this
-    # carries the small allowance on top of the router's general one. The limit
-    # is checked before the body is read, so a refused caller does not get to
-    # push ten megabytes through the process first.
+    # carries the small allowance on top of the router's general one.
+    #
+    # It does NOT save the process from reading the body first: FastAPI awaits
+    # `request.form()` before it solves dependencies, so a refused caller's ten
+    # megabytes are received and spooled, and only then answered with a 429.
+    # Guarding that would mean middleware, which cannot see a validated
+    # principal - so the flood guard, if one is ever wanted, is a proxy's job.
     dependencies=[Depends(enforce_expensive_rate_limit)],
     summary="Upload a recipe file",
     description=(

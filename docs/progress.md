@@ -21,7 +21,7 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 534 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Suite | 536 passing; `ruff check`, `ruff format --check` and `mypy` clean |
 | Branch | `main`, 17 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
@@ -208,6 +208,34 @@ The Entra object id is never logged: a refusal logs the policy name, and
 `request_id` and `user_id` are already on every line through
 `RequestMetadataFilter`. An object id in a log store is a durable identifier
 for a person.
+
+**What the first review found.** Four things, one of which was not about rate
+limiting at all and matters more than the feature.
+
+- **Every error response the deployed API has ever returned was a header with
+  no body behind it.** `handle_http_exception` rebuilds an `HTTPException`'s
+  response to add `request_id`, and copied the original's headers across -
+  including its `Content-Length`, which described the shorter body.
+  Starlette does not recompute a `content-length` that was supplied, so the
+  stale one stuck; the ASGI test client does not enforce it, so 500-odd tests
+  parsed those bodies without complaint. A probe against a real uvicorn server
+  on this branch answered `GET /no-such-route` with `content-length: 22` and
+  **zero bytes**: h11 refuses to send more than the declared length. Every 401,
+  403, 404, 409, 413 and 429 was affected - only 422 escaped, because its
+  handler passes its own headers alone. `_carried_headers` now leaves
+  `content-length` and `content-type` behind, and the fix was verified the same
+  way it was found, against a real server rather than the test client.
+- The upload route's comment claimed the limit was checked before the body was
+  read. FastAPI awaits `request.form()` *before* it solves dependencies, so a
+  refused caller still pushes ten megabytes through the process first. The
+  comment now says so, and says that a flood guard is a proxy's job.
+- `/agent/resume` was charged the expensive allowance along with the rest of
+  its router. A resume carries the grocery list the user already confirmed and
+  regenerates nothing, so refusing it strands a checkpointed plan the user has
+  already spent tokens on. The small allowance moved onto `/run` and `/stream`
+  per route.
+- Plus: the LRU eviction log printed the policy name and nothing else, so an
+  operator could not tell how fast the table was churning.
 
 It is **off by default** (`RATE_LIMIT_ENABLED=false`), so tests, docker compose
 and `uvicorn --reload` are unlimited - a developer hammering their own API is

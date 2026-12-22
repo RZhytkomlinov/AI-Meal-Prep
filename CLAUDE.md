@@ -250,6 +250,26 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   never passes through the middleware's send wrapper. The wrapper therefore
   only adds the header if nobody set it - otherwise it reads `<id>, <id>`.
   `test_an_unhandled_error_is_opaque_but_traceable` is the regression test.
+- **An error response must not inherit the `Content-Length` of the body it
+  replaces, and the test client will not tell you.**
+  `handle_http_exception` takes the response FastAPI built, adds `request_id`
+  to the body and copies the original's headers over - which it has to, because
+  an `HTTPException` can carry `WWW-Authenticate` or `Retry-After` that a
+  client acts on. `Content-Length` came with them, describing the shorter
+  `{"detail": ...}`, and Starlette's `init_headers` only computes one when the
+  caller supplied none, so the stale value stuck. Under the ASGI test client
+  nothing enforces it: the suite parsed those bodies happily for three weeks.
+  Under uvicorn, h11 refuses the extra bytes and sends **no body at all** - a
+  404 on the deployed API answered `content-length: 22` and zero bytes, so
+  every 401, 403, 404, 409, 413 and 429 it ever returned was a header with
+  nothing behind it. 422 escaped, because `handle_validation_error` passes only
+  its own headers. `_carried_headers` now drops `content-length` and
+  `content-type`, and
+  `test_the_429_declares_the_length_it_actually_sends` is the regression test -
+  asserting on the header rather than on a parse failure, precisely because the
+  test client would not fail. The general lesson is the one this repository
+  keeps relearning from the other direction: **a green suite against an
+  in-process transport is not evidence about HTTP.** Probe a real server.
 - Timestamps use `models.base.utcnow()`, which compiles per dialect, so the
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
@@ -578,7 +598,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 534 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 536 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
