@@ -246,17 +246,21 @@ class ContentSafetySettings(BaseSettings):
     # by default. 4 is "high": 2 catches a recipe for a cocktail, which is not
     # what this is for.
     severity_threshold: int = 4
-    # One call's worth of text. The service refuses more than 10,000
-    # characters; a record is 1,000, so a long document is deliberately
-    # truncated rather than split into ten records.
+    # One call's budget. The service's documented limits are 10K characters for
+    # a user prompt and 10K *in total* across the documents array - a total, not
+    # a per-document cap, which is the easy mistake. A record is 1,000
+    # characters, so a long document is deliberately truncated rather than split
+    # into ten records.
     max_chars: int = 10_000
-    # How many retrieved chunks one shield call covers. Set to the largest
-    # `top_k` that `RecipeSearchInput` allows (10), because the *model* picks
-    # `top_k` - at 5 it chose how much of its own context went unshielded. It
-    # is a hard net rather than an expectation now: whatever it cuts is
-    # reported as unexamined and dropped from the retrieval, not passed along
-    # as clean.
-    max_documents: int = 10
+    # How many retrieved chunks one shield call covers. **Five is the API's
+    # own ceiling** - it "analyzes a userPrompt and up to five documents" - so
+    # this cannot be raised to match `RecipeSearchInput.top_k`'s 10 however
+    # much one would like it to: a sixth document makes the request a 400, and
+    # a 400 is a whole retrieval returned unshielded. `safety.py` clamps to
+    # `SHIELD_MAX_DOCUMENTS` whatever is configured here, and what does not fit
+    # one call is reported as unexamined and dropped from the retrieval rather
+    # than passed along as clean.
+    max_documents: int = 5
     # A chunk shorter than this cannot carry an instruction, and shielding it
     # would spend a record to say so.
     min_document_chars: int = 40

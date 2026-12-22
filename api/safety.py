@@ -33,14 +33,24 @@ What it costs, and what that implies
 -------------------------------------
 F0 allows 5,000 text records a month and 1,000 a minute, where a record is
 1,000 characters. That is plenty for a demo and not plenty for an attacker, so
-**the limits here are deliberate, not defensive padding**: `max_chars` truncates
-a single call's worth of text, `max_documents` caps the number of retrieved
-chunks shielded in one request, and a document shorter than
-`min_document_chars` is skipped, because a one-line ingredient cannot carry an
-instruction and would spend a record saying so.
+**the limits here are deliberate, not defensive padding**: `max_chars` is the
+budget for one call's text, `max_documents` caps the number of retrieved chunks
+shielded in one request, and a document shorter than `min_document_chars` is
+skipped, because a one-line ingredient cannot carry an instruction and would
+spend a record saying so.
 
-**Do the arithmetic before trusting that allowance.** Screening one request
-spends two records - moderation and a shield are separate calls, and the API
+**The record figure is the moderation one, and whether Prompt Shields is
+metered the same way is unconfirmed.** Microsoft's Content Safety pages never
+mention a text-record allowance for shields at all: what they publish per tier
+is a query rate - F0 is 5 RPS for Prompt Shields, listed in a column of its own
+beside the moderation APIs - and the 5,000-a-month figure comes from the pricing
+page, which is about moderation. So the arithmetic below may be counting
+something that is only rate-limited. It is written down as the conservative
+reading, not as a measured fact, and the first real month of use is what settles
+it.
+
+**Do the arithmetic before trusting that allowance** (on the reading above).
+Screening one request spends two records - moderation and a shield are separate calls, and the API
 has no way to combine them - so at `RATE_LIMIT_EXPENSIVE_REQUESTS=10` per five
 minutes a single user is permitted 2,880 agent requests a day, or 5,760
 records: more than the whole month's allowance, in one day, from one person
@@ -94,6 +104,13 @@ logger = get_logger("app.safety")
 # the SDK's own (2023-10-01), which predates the endpoint.
 _SHIELD_PATH = "/text:shieldPrompt"
 _SHIELD_API_VERSION = "2024-09-01"
+# The service's own documented ceiling, not a cost choice: Prompt Shields
+# "analyzes a userPrompt and up to five documents", and the documents array is
+# capped at "a total of 10K characters" - a *total*, not a per-document limit.
+# `content_safety.max_documents` must not be raised past this: a sixth document
+# makes the request one the API is documented to refuse, and a refusal is a
+# whole retrieval returned unshielded, which is worse than shielding five of it.
+SHIELD_MAX_DOCUMENTS = 5
 
 
 class SafetyUnavailable(RuntimeError):
@@ -247,27 +264,24 @@ class ContentSafety:
         # saying so. Their indexes are kept, so the result still lines up with
         # the list the caller passed.
         candidates = [
-            (index, text[: self.settings.max_chars])
+            (index, text)
             for index, text in enumerate(documents)
             if len(text.strip()) >= self.settings.min_document_chars
         ]
-        # The cap is a hard net, not an expectation: `max_documents` defaults to
-        # the maximum `top_k` the search tool's schema allows, so reaching it
-        # means something asked for more than that. Whatever it cuts is
-        # reported as unexamined rather than silently treated as clean.
-        indexed = candidates[: self.settings.max_documents]
-        unexamined = frozenset(index for index, _ in candidates[self.settings.max_documents :])
+        indexed, unexamined = self._fit(candidates)
         if unexamined:
             logger.warning(
-                "Prompt Shields covered %d of %d eligible chunks; %d not examined",
+                "Prompt Shields covered %d of %d eligible chunks; %d did not fit "
+                "one call and are reported unexamined",
                 len(indexed),
                 len(candidates),
                 len(unexamined),
             )
         if not indexed:
             # Nothing eligible, and so nothing looked at: `NO_DOCUMENT_ATTACK`
-            # carries `checked=False`, which is what says so. The cap cannot
-            # have cut anything here - there was nothing for it to cut.
+            # carries `checked=False`, which is what says so.
+            if unexamined:
+                return DocumentVerdict(attacked=frozenset(), unexamined=unexamined, checked=False)
             return NO_DOCUMENT_ATTACK
 
         payload = await self._shield(documents=[text for _, text in indexed])
@@ -277,42 +291,98 @@ class ContentSafety:
             for position, analysis in enumerate(analyses)
             if position < len(indexed) and (analysis or {}).get("attackDetected")
         }
+        # A document the response said nothing about was not cleared, it was not
+        # answered - and that is the likeliest failure of a hand-built call,
+        # because `documentsAnalysis` is this repository's own reading of the
+        # response shape. A wrong key yields an empty list, which without this
+        # would make the whole feature a silent no-op: no exception, no log
+        # line, every hit through. The shortfall joins `unexamined`, so those
+        # hits are dropped like any other chunk nobody looked at.
+        unanswered = frozenset(index for index, _ in indexed[len(analyses) :])
+        if unanswered:
+            logger.warning(
+                "Prompt Shields answered for %d of %d documents sent; treating %d as unexamined",
+                len(analyses),
+                len(indexed),
+                len(unanswered),
+            )
         if attacked:
             logger.warning(
                 "Prompt Shields flagged %d of %d retrieved chunks",
                 len(attacked),
                 len(indexed),
             )
-        return DocumentVerdict(attacked=frozenset(attacked), unexamined=unexamined)
+        return DocumentVerdict(attacked=frozenset(attacked), unexamined=unexamined | unanswered)
+
+    def _fit(
+        self, candidates: Sequence[tuple[int, str]]
+    ) -> tuple[list[tuple[int, str]], frozenset[int]]:
+        """Split eligible chunks into what one call can carry and what it cannot.
+
+        Two documented limits bound a single request, and neither is a cost
+        choice: **at most five documents**, and **a total of 10K characters
+        across them** - a total, not a per-document cap, which is the trap. Five
+        ordinary recipe chunks of 2,500 characters are 12,500 and over it, and
+        an over-limit request is a 400, which the retrieval path turns into a
+        whole retrieval returned unshielded.
+
+        So documents are taken whole, in order, while both budgets hold, and
+        everything else comes back as unexamined - which the caller drops. The
+        one concession is a chunk larger than the entire budget: it is sent
+        truncated rather than always dropped, because a recipe that can never
+        be retrieved is a worse outcome than one examined on its first 10,000
+        characters, and an instruction has to appear somewhere in the text.
+        """
+        budget = self.settings.max_chars
+        limit = min(self.settings.max_documents, SHIELD_MAX_DOCUMENTS)
+        kept: list[tuple[int, str]] = []
+        skipped: set[int] = set()
+        spent = 0
+        for index, text in candidates:
+            if len(kept) >= limit or spent >= budget:
+                skipped.add(index)
+                continue
+            if not kept and len(text) > budget:
+                # Alone and oversized: a prefix is examined rather than nothing.
+                logger.warning(
+                    "A retrieved chunk of %d characters is shielded on its first %d",
+                    len(text),
+                    budget,
+                )
+                kept.append((index, text[:budget]))
+                spent = budget
+                continue
+            if spent + len(text) > budget:
+                skipped.add(index)
+                continue
+            kept.append((index, text))
+            spent += len(text)
+        return kept, frozenset(skipped)
 
     async def _shield(
         self, *, user_prompt: str = "", documents: Sequence[str] = ()
     ) -> dict[str, Any]:
         """One `text:shieldPrompt` call, through the SDK's own pipeline.
 
-        Either field is **omitted** when it is empty rather than sent blank.
-        The API takes `userPrompt` and `documents` as independently optional,
-        and sending a key with an empty value is not the same as leaving it
-        out - a service that validated `userPrompt` as non-empty would answer
-        400, which `check_documents`' caller catches and turns into "returning
-        unshielded hits". That failure is indistinguishable from an outage and
-        would happen on every single search, so the request carries only the
-        half it means.
+        **Both fields are always sent, the unused one empty.** It is tempting
+        to omit the empty half - a service that validated `userPrompt` as
+        non-empty would answer 400, and a 400 here fails open at retrieval - but
+        the documentation points the other way: the quickstart's parameter table
+        marks `userPrompt` and `documents` both required, and nothing says
+        either may be left out. Neither shape can be settled without the live
+        account, so this sends the one Microsoft actually shows working, and
+        `test_the_shield_request_is_built_correctly` pins it. If a real call
+        turns out to reject an empty value, that is the moment to change it -
+        with the error to point at.
         """
         if self.client is None:  # pragma: no cover - guarded by every caller
             raise SafetyUnavailable("Content Safety is not configured")
-
-        body: dict[str, Any] = {}
-        if user_prompt:
-            body["userPrompt"] = user_prompt
-        if documents:
-            body["documents"] = list(documents)
 
         request = HttpRequest(
             "POST",
             _SHIELD_PATH,
             params={"api-version": _SHIELD_API_VERSION},
-            json=body,
+            json={"userPrompt": user_prompt, "documents": list(documents)},
         )
         try:
             response = await asyncio.wait_for(

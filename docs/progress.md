@@ -21,7 +21,7 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 579 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Suite | 583 passing; `ruff check`, `ruff format --check` and `mypy` clean |
 | Branch | `main`, 18 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
@@ -371,6 +371,54 @@ reads only the first `max_chars` of a document, so a long multi-recipe upload is
 screened on its opening 10,000 characters and the rest is indexed unexamined.
 Both are budget decisions, and both now say so where the code makes them.
 
+**What the second review found, and why it is the more interesting one.** It
+overturned two of the first review's fixes, by doing the thing neither the code
+nor the first review had done: reading Microsoft's own pages for the API's
+limits.
+
+Prompt Shields **takes five documents in one call** - "analyzes a userPrompt and
+up to five documents" - so raising `max_documents` to `top_k`'s ceiling of 10
+had made the request one the API is documented to refuse. And a refusal is
+caught by `shield_hits` and turned into a whole retrieval returned unshielded:
+the fix for "five of ten chunks go unexamined" had quietly become "ten of ten
+go unexamined, on every search with six hits". The cap is back at the service's
+five, clamped by `SHIELD_MAX_DOCUMENTS` whatever the setting says, and the
+`unexamined` machinery built by the first fix is what covers the gap - which is
+what it should have been doing all along.
+
+The 10K character limit is a **total across the documents array**, not a
+per-document cap. The code truncated each document to 10,000 individually, so
+five ordinary 2,500-character recipe chunks made a 12,500-character request and
+the same 400. The budget is now spent across the array: documents go in whole
+while both limits hold, and the rest is unexamined and dropped. A single chunk
+larger than the entire budget is the one concession - sent truncated rather than
+always dropped, because a recipe that can never be retrieved is worse than one
+examined on its first 10,000 characters.
+
+Omitting the empty `userPrompt` was also wrong, or at least unsupported: the
+quickstart's parameter table marks **both** fields required. The first review
+reasoned from a plausible failure (a service rejecting an empty string) and the
+fix traded it for a documented-schema violation affecting both calls. Neither
+shape can be settled without the live account, so the body is back to the one
+Microsoft shows working, with a test pinning it and a note saying which error to
+look for.
+
+Two more came out of the same pass. A response that says nothing about a
+document was being read as "cleared" - and since `documentsAnalysis` is this
+repository's own reading of the response shape, a wrong key would have made the
+entire feature a silent no-op, raising nothing and logging nothing; the
+shortfall now joins `unexamined`. And the "two records a request" arithmetic
+rests on an assumption: Microsoft publishes **no** text-record allowance for
+Prompt Shields, only a query rate (F0: 5 RPS, in a column of its own), so the
+monthly figure is moderation's and the conclusion is the conservative reading,
+now labelled as such everywhere it appears.
+
+The lesson is cheap to state and was not free to learn: **a hand-built request
+is only as good as the page you read before writing it.** Two rounds of careful
+reasoning about an API's behaviour were worth less than five minutes with its
+documentation, and one of them had made the system strictly less safe than
+before the review that produced it.
+
 ---
 
 ## Known-uncertain spots this adds
@@ -381,8 +429,10 @@ caught a wrong path or api-version at import time, and `send_request` will not.
 The first real call should be checked for a 404 (wrong path), a 400 naming
 `api-version` (wrong version) and the shape of `documentsAnalysis` (the code
 reads it as a list parallel to the documents sent). Whether F0 meters Prompt
-Shields and moderation against one 5,000-record allowance or two is also
-unconfirmed; the code assumes one, which is the conservative reading.
+Shields against the 5,000-record allowance at all is also unconfirmed - the
+published figure is moderation's, and what Microsoft states per tier for shields
+is a query rate of 5 RPS; the code assumes it is metered, which is the
+conservative reading.
 
 `rags/ocr.py` has not run against the live service. Everything in the suite is
 against a fake client, which proves the limits, the cache and the shape of the

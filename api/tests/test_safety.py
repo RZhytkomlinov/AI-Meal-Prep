@@ -40,7 +40,7 @@ from rags.extraction import MetadataExtractor
 from rags.indexer import RecipeIndexer, UnsafeDocument
 from rags.ingestion_worker import PERMANENT_ERRORS
 from rags.retriever import RecipeHit, SearchOutcome
-from safety import ContentSafety, SafetyUnavailable
+from safety import SHIELD_MAX_DOCUMENTS, ContentSafety, SafetyUnavailable
 from tests.fakes import (
     FakeAnalyzeTextResult,
     FakeContainerClient,
@@ -190,10 +190,11 @@ async def test_the_shield_request_is_built_correctly():
     # Relative, because the client's base URL is already {endpoint}/contentsafety.
     assert not str(request.url).startswith("http")
     assert "api-version=2024-09-01" in str(request.url)
-    # `documents` is omitted rather than sent empty: either field is
-    # independently optional, and a key with an empty value is not the same as
-    # no key at all to a service that validates it.
-    assert _shield_body(client) == {"userPrompt": "plan my week"}
+    # Both fields, the unused one empty: the quickstart's table marks both
+    # required, and a body missing one is a documented-schema violation. The
+    # empty-value risk points the other way and cannot be settled without the
+    # live account, so this sends the shape Microsoft shows working.
+    assert _shield_body(client) == {"userPrompt": "plan my week", "documents": []}
 
 
 async def test_a_jailbreak_in_the_prompt_is_caught():
@@ -303,13 +304,74 @@ async def test_a_short_chunk_is_skipped_but_is_not_unexamined():
     assert verdict.droppable == frozenset()
 
 
-async def test_the_cap_matches_the_search_tools_own_ceiling():
-    """`RecipeSearchInput.top_k` is `le=10` and the model picks it, so a
-    default below that let the model choose how much of its own context went
-    unshielded."""
+async def test_the_cap_cannot_be_raised_past_what_the_api_accepts():
+    """`RecipeSearchInput.top_k` is `le=10` and the model picks it, so the
+    obvious fix is to shield ten - but the API takes five documents a call, and
+    a sixth is a 400, which fails open on the *whole* retrieval. Five examined
+    and the rest dropped beats ten sent and none examined."""
     top_k = RecipeSearchInput.model_fields["top_k"]
     ceiling = next(m.le for m in top_k.metadata if hasattr(m, "le"))
-    assert ContentSafetySettings().max_documents >= ceiling
+    assert ceiling > SHIELD_MAX_DOCUMENTS  # the gap `unexamined` exists to cover
+    assert ContentSafetySettings().max_documents <= SHIELD_MAX_DOCUMENTS
+
+    client = FakeContentSafetyClient(
+        shield={"documentsAnalysis": [{"attackDetected": False}] * SHIELD_MAX_DOCUMENTS}
+    )
+    safety = _safety(client, min_document_chars=1, max_documents=50)
+
+    await safety.check_documents([f"recipe {n}" for n in range(12)])
+
+    assert len(_shield_body(client)["documents"]) == SHIELD_MAX_DOCUMENTS
+
+
+async def test_the_character_budget_is_spent_across_the_array_not_per_document():
+    """10K is the total across `documents`, not a per-document cap. Five
+    ordinary 2,500-character recipe chunks are 12,500 and over it - and an
+    over-limit request is a 400, which returns every hit unshielded."""
+    client = FakeContentSafetyClient(shield={"documentsAnalysis": [{"attackDetected": False}] * 4})
+    safety = _safety(client, min_document_chars=1, max_chars=10_000)
+
+    verdict = await safety.check_documents(["x" * 2_500] * 5)
+
+    sent = _shield_body(client)["documents"]
+    assert sum(len(text) for text in sent) <= 10_000
+    # The fifth did not fit, so it was not examined - and so it is dropped.
+    assert verdict.unexamined == frozenset({4})
+
+
+async def test_a_chunk_larger_than_the_whole_budget_is_examined_on_its_head():
+    """The one concession: a recipe that can never be retrieved is worse than
+    one shielded on its first 10,000 characters."""
+    client = FakeContentSafetyClient(shield={"documentsAnalysis": [{"attackDetected": False}]})
+    safety = _safety(client, min_document_chars=1, max_chars=100)
+
+    verdict = await safety.check_documents(["y" * 400])
+
+    assert _shield_body(client)["documents"] == ["y" * 100]
+    assert verdict.droppable == frozenset()
+
+
+async def test_a_document_the_response_says_nothing_about_is_not_cleared():
+    """`documentsAnalysis` is this repository's own reading of the response
+    shape in a hand-built call. A wrong key yields an empty list, which would
+    make the whole feature a silent no-op - no exception, no log line, every hit
+    through."""
+    client = FakeContentSafetyClient(shield={"nothingWeExpect": []})
+    safety = _safety(client, min_document_chars=1)
+
+    verdict = await safety.check_documents(["a" * 100, "b" * 100])
+
+    assert verdict.attacked == frozenset()
+    assert verdict.droppable == frozenset({0, 1})
+
+
+async def test_a_short_analyses_array_covers_only_what_it_answered_for():
+    client = FakeContentSafetyClient(shield={"documentsAnalysis": [{"attackDetected": False}]})
+    safety = _safety(client, min_document_chars=1)
+
+    verdict = await safety.check_documents(["a" * 100, "b" * 100, "c" * 100])
+
+    assert verdict.droppable == frozenset({1, 2})
 
 
 async def test_the_user_prompt_is_not_resent_with_the_documents():
@@ -321,10 +383,9 @@ async def test_the_user_prompt_is_not_resent_with_the_documents():
 
     await safety.check_documents(["a recipe for carbonara with guanciale"])
 
-    # Omitted, not blank. A 400 on an empty `userPrompt` would be caught as
-    # `SafetyUnavailable` and turned into "returning unshielded hits", on every
-    # single search, indistinguishably from an outage.
-    assert "userPrompt" not in _shield_body(client)
+    # Present and empty, not omitted - see `_shield`. What matters to this
+    # test is that the prompt itself is not in the body.
+    assert _shield_body(client)["userPrompt"] == ""
 
 
 # --- the request-path screen ----------------------------------------------------
