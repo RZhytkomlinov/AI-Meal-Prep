@@ -352,3 +352,53 @@ async def test_a_failed_cache_write_reports_no_path(ocr, cache, monkeypatch):
     monkeypatch.setattr(cache, "upload_blob", refuse)
 
     assert (await ocr.read(PHOTO)).cache_blob is None
+
+
+# --- a cache entry that parses but is nonsense -------------------------------
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        b"[]",
+        b'"just a string"',
+        b"null",
+        b'{"page_count": "many", "text": "x"}',
+        b'{"text": "x", "mean_confidence": "high"}',
+        b"{}",
+    ],
+)
+@pytest.mark.asyncio
+async def test_a_cache_entry_that_parses_but_is_nonsense_costs_a_page(ocr, client, cache, entry):
+    """The guard says a corrupt entry costs one more page, never an upload.
+    Valid JSON of the wrong shape is just as corrupt as bytes that are not
+    JSON, and coercing it outside the guard is how it used to escape - to be
+    retried to the attempt limit against the same poisoned entry."""
+    cache.blobs[f"ocr-cache/{content_hash(PHOTO)}.json"] = entry
+
+    result = await ocr.read(PHOTO)
+
+    assert "400g spaghetti" in result.text
+    assert len(client.calls) == 1
+
+
+# --- a response that reports no pages ----------------------------------------
+
+
+def test_a_response_with_no_pages_reports_an_unknown_count():
+    """None, not 1. "The service did not say" and "one page" are different
+    facts, and only one of them can be used to detect truncation."""
+    _text, pages, _confidence = extract_text(FakeAnalyzeResult([], content="4 eggs"))
+
+    assert pages is None
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_page_count_falls_back_to_the_local_estimate(client, di_settings, cache):
+    client.result = FakeAnalyzeResult([], content="400g spaghetti")
+    ocr = DocumentOcr(client, di_settings, cache_container=cache)
+
+    result = await ocr.read(PHOTO, page_count=1)
+
+    assert result.page_count == 1
+    assert result.text == "400g spaghetti"

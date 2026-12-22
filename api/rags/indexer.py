@@ -178,6 +178,7 @@ class RecipeIndexer:
         filename: str,
         content: bytes,
         on_ocr_start: Callable[[], Awaitable[None]] | None,
+        on_ocr_done: Callable[[OcrResult], Awaitable[None]] | None,
     ) -> tuple[ParsedDocument, OcrResult | None]:
         """The file's text, from its text layer or from its pixels.
 
@@ -222,6 +223,16 @@ class RecipeIndexer:
             if on_ocr_start is not None:
                 await on_ocr_start()
             result = await self.ocr.read(content, page_count=needs_ocr.page_count)
+
+            # Before anything that can still fail. Embedding can throttle and
+            # the index can reject a batch, and either leaves the transcription
+            # on disk; recorded only at the end, a document that OCR'd and then
+            # failed to index would be deleted later with its text left behind
+            # and no way to find it, the content hash having gone with the
+            # bytes.
+            if on_ocr_done is not None:
+                await on_ocr_done(result)
+
             if not result.text.strip():
                 raise EmptyDocument(
                     "OCR found no text in this file. If it is a photo, check that the "
@@ -240,6 +251,7 @@ class RecipeIndexer:
         visibility: str,
         content: bytes | None = None,
         on_ocr_start: Callable[[], Awaitable[None]] | None = None,
+        on_ocr_done: Callable[[OcrResult], Awaitable[None]] | None = None,
     ) -> IndexResult:
         """Parse, chunk, tag, embed and index one uploaded file.
 
@@ -250,12 +262,18 @@ class RecipeIndexer:
         ``on_ocr_start`` is awaited just before a billed OCR call, so the
         worker can move the row to ``ocr`` and the client can say "reading your
         photo" rather than sitting on ``processing`` for twenty seconds.
+        ``on_ocr_done`` is awaited as soon as the text is in hand and before
+        anything that can still fail, so the cached transcription's path is on
+        the row whether or not the rest of the pipeline succeeds.
         """
         if content is None:
             content = await self.download_blob(source_blob)
 
         parsed, ocr_result = await self._read_text(
-            filename=filename, content=content, on_ocr_start=on_ocr_start
+            filename=filename,
+            content=content,
+            on_ocr_start=on_ocr_start,
+            on_ocr_done=on_ocr_done,
         )
 
         fallback_title = safe_blob_name(filename).rsplit(".", 1)[0].replace("_", " ").strip()

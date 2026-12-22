@@ -318,21 +318,33 @@ _MAGIC_AT_OFFSET: tuple[tuple[int, bytes, str], ...] = (
 )
 
 
+# The documented sizes of every BMP DIB header: BITMAPCOREHEADER through
+# BITMAPV5HEADER. The value sits at offset 14 and is the one field a BMP
+# cannot omit, because a decoder needs it to know which header it is reading.
+_BMP_HEADER_SIZES = frozenset({12, 16, 40, 52, 56, 64, 108, 124})
+
+
 def _is_bmp(content: bytes) -> bool:
     """BMP's signature is two bytes, which is not a signature.
 
     "BM" matches any text beginning with those letters - "BMW chili",
-    "BMI-friendly lunches" - and a wrong answer here is expensive in both
-    directions: a readable .txt gets sent to OCR, spending a page of the
-    monthly allowance, and then fails as "this is an image". So the 4-byte
-    little-endian file size at offset 2, which a real BMP carries and prose
-    does not, is checked as well. A header-only file is not a picture either,
-    hence the floor.
+    "BMI-friendly lunches" - and a wrong answer is expensive in both
+    directions. Too lax and a readable .txt is sent to OCR, spending a page of
+    the monthly allowance before failing as "this is an image". Too strict and
+    a real bitmap is refused outright, because ``sniff_extension`` turns a
+    file named as an image that matches no image into a hard error.
+
+    So the DIB header size at offset 14 is what identifies one. ``bfSize`` at
+    offset 2 *should* hold the file's length and is checked first, but it is
+    widely written as zero or as the pixel-data size alone by encoders that
+    treat it as optional, and decoders ignore it - so a mismatch is not
+    evidence against a file that then presents a valid header.
     """
-    if not content.startswith(b"BM") or len(content) < 14:
+    if not content.startswith(b"BM") or len(content) < 18:
         return False
-    declared_size = int.from_bytes(content[2:6], "little")
-    return declared_size == len(content)
+    if int.from_bytes(content[2:6], "little") == len(content):
+        return True
+    return int.from_bytes(content[14:18], "little") in _BMP_HEADER_SIZES
 
 
 def _magic_extension(content: bytes) -> str | None:

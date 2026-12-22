@@ -370,9 +370,15 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   which also begins "BMW chili" and "BMI-friendly lunches" - so for two commits
   any text file starting with those letters was classified as an image and sent
   to OCR, spending a page of the monthly allowance before failing as "this is
-  an image". `_is_bmp` checks the four-byte little-endian file size a real BMP
-  carries at offset 2 against the actual length. Every other signature here is
-  four bytes or longer, which is why only this one needed it.
+  an image". Every other signature here is four bytes or longer, which is why
+  only this one needed fixing. What identifies a BMP is the **DIB header size
+  at offset 14**, one of seven documented values, because it is the one field a
+  BMP cannot omit - a decoder needs it to know which header layout it is
+  reading. `bfSize` at offset 2 is checked first and is *not* sufficient on its
+  own: it should hold the file's length and is widely written as zero or as the
+  pixel-data size by encoders that treat it as optional. Requiring it would
+  refuse real bitmaps, which `sniff_extension` now turns into a hard "is not an
+  image" rather than a fallback.
 - **A TIFF is a container, so its pages are counted, not assumed.**
   `tiff_page_count` walks the IFD chain (bounded, and it refuses to revisit an
   offset, or a file pointing a directory at itself is a two-line denial of
@@ -390,7 +396,19 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   file, the chunks and the row it belonged to, in the same container, with
   nothing left to connect it to a deletion request. The path is recorded only
   when the write actually succeeded; a path for a write that did not happen
-  reads as evidence the text is there.
+  reads as evidence the text is there. It is written by `record_ocr` the moment
+  the text arrives, **not** by `mark_indexed`: embedding can throttle and the
+  index can reject a batch, so a document that reads fine and fails afterwards
+  would otherwise be deleted later with the transcription left behind and
+  nothing pointing at it.
+- **Retry guards on `is_terminal`, not on a list of statuses.** `pending`,
+  `processing` and `ocr` each already have a queue message behind them, so
+  re-queueing any of them has the document chunked, embedded and uploaded twice
+  with two workers racing to write its status. The guard used to name
+  `processing` alone, which `ocr` then walked straight past - and `ocr` is the
+  one a user reaches for, because reading a photo genuinely takes twenty
+  seconds and looks stuck. Asking the model rather than listing states means
+  the next status added is covered without anyone remembering to.
 - **An image over the OCR size cap is refused at upload, not in the worker.**
   A phone photo is routinely 3-8 MB and F0 refuses anything over 4 MB, so one
   between that and `INGEST_MAX_UPLOAD_BYTES` (10 MB) would be accepted, stored,
@@ -406,6 +424,15 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   the call, as `OcrNotPossible`, with a sentence saying to upload the pages
   separately. Raising `DOCUMENT_INTELLIGENCE_MAX_PAGES` past what the SKU
   actually returns re-opens exactly that hole; raise the SKU first.
+- **A new platform output is read with `try`.** `terraform/app` reads the
+  platform layer's state, where a missing output is a hard error rather than a
+  null - so adding `document_intelligence_endpoint` to the outputs made the app
+  layer un-plannable, for the pipeline as well as a laptop, until somebody
+  applied `platform/` by hand. Since the platform layer is the one layer the
+  pipeline cannot apply, that would have left `Deploy -> plan` red in the
+  public Actions history this project offers as evidence. `try(..., "")` makes
+  it optional, and blank is the honest value: the app reads it as "OCR is off",
+  which is what a laptop already gets.
 - **Keyless OCR needs the custom subdomain.** The regional endpoint
   `https://westeurope.api.cognitive.microsoft.com` names no resource, so a
   bearer token has nothing to be scoped to and it accepts keys only.

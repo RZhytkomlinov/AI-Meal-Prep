@@ -377,3 +377,31 @@ def test_non_pdf_formats_are_never_checked_for_a_thin_layer():
     short rather than unreadable - and must not be billed for OCR."""
     assert parse("note.txt", b"4 eggs").text == "4 eggs"
     assert parse("note.md", b"# Eggs").text == "# Eggs"
+
+
+def _bmp(*, declared_size: int, header_size: int = 40) -> bytes:
+    return (
+        b"BM"
+        + declared_size.to_bytes(4, "little")
+        + b"\x00" * 8
+        + header_size.to_bytes(4, "little")
+        + b"\x00" * 20
+    )
+
+
+@pytest.mark.parametrize("header_size", [12, 40, 108, 124])
+def test_a_bitmap_whose_writer_left_bfsize_alone_is_still_a_bitmap(header_size):
+    """`bfSize` should hold the file's length and is widely written as zero, or
+    as the pixel-data size alone, by encoders that treat it as optional -
+    decoders ignore it. Refusing those would be worse than the problem being
+    solved, because a file named as an image that matches no image is a hard
+    error, so the user would be told their real .bmp "is not an image"."""
+    assert sniff_extension("scan.bmp", _bmp(declared_size=0, header_size=header_size)) == ".bmp"
+
+
+def test_a_bitmap_is_identified_by_its_dib_header_size():
+    """Which is the one field a BMP cannot omit: a decoder needs it to know
+    which of the seven header layouts it is reading."""
+    assert sniff_extension("x.bmp", _bmp(declared_size=0, header_size=40)) == ".bmp"
+    with pytest.raises(UnsupportedFileType):
+        sniff_extension("x.bin", _bmp(declared_size=0, header_size=37))

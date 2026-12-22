@@ -179,6 +179,12 @@ class IngestionWorker:
                     source_blob=document.source_blob,
                     visibility=document.visibility,
                     on_ocr_start=lambda: crud.mark_reading(document_id),
+                    on_ocr_done=lambda result: crud.record_ocr(
+                        document_id,
+                        pages=result.page_count,
+                        confidence=result.mean_confidence,
+                        cache_blob=result.cache_blob,
+                    ),
                 )
             except EmptyDocument as exc:
                 await crud.mark_empty(document.id, str(exc))
@@ -205,6 +211,12 @@ class IngestionWorker:
                 ocr_confidence=result.ocr_confidence,
                 ocr_cache_blob=result.ocr_cache_blob,
             )
+            # The three OCR columns are written twice on the happy path - once
+            # by `record_ocr` as soon as the text arrived, once here - with the
+            # same values. That is deliberate: the early write is what survives
+            # a failure between the two, and `IndexResult` carries the facts
+            # anyway, so re-stating them costs nothing and keeps `mark_indexed`
+            # a complete description of a finished document.
 
         await self.queue.complete(received)
         logger.info("Ingested %s: %d chunk(s)", message.document_id, result.chunk_count)

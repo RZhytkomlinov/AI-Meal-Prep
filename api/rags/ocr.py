@@ -128,8 +128,14 @@ def _page_text(page: object) -> str:
     return "\n".join(line.content for line in lines if getattr(line, "content", ""))
 
 
-def extract_text(result: AnalyzeResult) -> tuple[str, int, float | None]:
-    """Text, page count and mean word confidence from one analyse response."""
+def extract_text(result: AnalyzeResult) -> tuple[str, int | None, float | None]:
+    """Text, page count and mean word confidence from one analyse response.
+
+    The page count is None when the response carried no ``pages`` array at all,
+    for the same reason the confidence is: "the service did not say" is not the
+    same fact as "one page", and the difference matters downstream, where an
+    unknown count cannot be used to detect truncation.
+    """
     pages = list(result.pages or [])
     page_texts = [_page_text(page) for page in pages]
     text = "\n\n".join(block for block in page_texts if block.strip())
@@ -146,7 +152,7 @@ def extract_text(result: AnalyzeResult) -> tuple[str, int, float | None]:
         if getattr(word, "confidence", None) is not None
     ]
     mean = sum(confidences) / len(confidences) if confidences else None
-    return text, len(pages) or 1, mean
+    return text, len(pages) or None, mean
 
 
 class DocumentOcr:
@@ -174,6 +180,20 @@ class DocumentOcr:
         try:
             stream = await self.cache_container.download_blob(self.cache_path(digest))
             payload = json.loads(await stream.readall())
+            # Inside the guard, not after it. An entry that parses as JSON but
+            # is a list, a string, or an object with a page count of "many" is
+            # just as corrupt as one that is not JSON at all, and coercing it
+            # out here is where that would otherwise escape - to be caught by
+            # the worker as a transient error and retried to the attempt limit
+            # against the same poisoned entry, which is the opposite of the one
+            # extra page this is supposed to cost.
+            raw_confidence = payload.get("mean_confidence")
+            return OcrResult(
+                text=str(payload["text"]),
+                page_count=int(payload.get("page_count", 1)),
+                mean_confidence=None if raw_confidence is None else float(raw_confidence),
+                from_cache=True,
+            )
         except ResourceNotFoundError:
             return None
         except Exception:
@@ -181,13 +201,6 @@ class DocumentOcr:
             # the worst case is one more page billed.
             logger.warning("Unreadable OCR cache entry for %s; re-reading", digest[:12])
             return None
-        raw_confidence = payload.get("mean_confidence")
-        return OcrResult(
-            text=payload.get("text", ""),
-            page_count=int(payload.get("page_count", 1)),
-            mean_confidence=None if raw_confidence is None else float(raw_confidence),
-            from_cache=True,
-        )
 
     async def _write_cache(self, digest: str, result: OcrResult) -> bool:
         """True when the text is now in blob, so the caller can record where.
@@ -277,7 +290,7 @@ class DocumentOcr:
                 f"OCR did not finish within {self.settings.timeout_seconds:.0f}s"
             ) from exc
 
-        text, pages, confidence = extract_text(analysis)
+        text, reported_pages, confidence = extract_text(analysis)
 
         # The service is the only authority on how many pages it actually read,
         # and the count handed in above is an estimate from a local parser -
@@ -287,13 +300,27 @@ class DocumentOcr:
         # and the document may well be longer still. Indexing it would publish
         # a truncated recipe as a whole one, which is the failure the cap
         # exists to prevent, so it is refused here instead.
-        if pages > page_count and pages >= self.settings.max_pages:
+        #
+        # A response with no ``pages`` array says nothing either way, and the
+        # one path where the local estimate is least trustworthy must not be
+        # the one where nothing checks it - so an unknown count is treated as
+        # "may have been truncated" whenever the estimate was already at the
+        # cap or the text is long enough to have come from several pages.
+        if reported_pages is None:
+            logger.warning(
+                "OCR returned no page breakdown for a %d-char result; "
+                "trusting the local estimate of %d page(s)",
+                len(text),
+                page_count,
+            )
+        elif reported_pages > page_count and reported_pages >= self.settings.max_pages:
             raise OcrNotPossible(
-                f"This document turned out to hold at least {pages} pages, and OCR reads "
-                f"at most {self.settings.max_pages} on the current tier, so part of it "
-                "would be missing. Upload the pages you need separately."
+                f"This document turned out to hold at least {reported_pages} pages, and "
+                f"OCR reads at most {self.settings.max_pages} on the current tier, so "
+                "part of it would be missing. Upload the pages you need separately."
             )
 
+        pages = reported_pages if reported_pages is not None else page_count
         result = OcrResult(text=text, page_count=pages, mean_confidence=confidence)
         logger.info(
             "OCR read %d page(s), %d chars, mean confidence %s",

@@ -72,6 +72,31 @@ class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
         )
         await self.session.commit()
 
+    async def record_ocr(
+        self,
+        document_id: str,
+        *,
+        pages: int,
+        confidence: float | None,
+        cache_blob: str | None,
+    ) -> None:
+        """What OCR read, written the moment it is known.
+
+        Separate from ``mark_indexed`` because the two have different
+        lifetimes: embedding can throttle and the index can reject a batch,
+        and a document that is read and then fails to index still has a
+        transcription sitting in blob. ``cache_blob`` is the only record of
+        where - the cache is keyed on the file's content hash, which cannot be
+        recomputed once the bytes are gone - so it has to survive the failure,
+        or deleting the document later leaves the recipe's text behind.
+        """
+        await self.session.execute(
+            update(RecipeDocument)
+            .where(RecipeDocument.id == document_id)
+            .values(ocr_pages=pages, ocr_confidence=confidence, ocr_cache_blob=cache_blob)
+        )
+        await self.session.commit()
+
     async def mark_indexed(
         self,
         document_id: str,

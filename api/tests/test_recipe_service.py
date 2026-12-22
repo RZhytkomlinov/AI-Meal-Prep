@@ -12,7 +12,7 @@ import pytest
 
 from config.llm import ModelFactory
 from cruds.recipe_document import RecipeDocumentCRUD
-from models.recipe_document import IngestionStatus
+from models.recipe_document import IngestionStatus, RecipeDocument
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor
 from rags.indexer import RecipeIndexer
@@ -325,3 +325,42 @@ async def test_deleting_a_document_that_never_went_through_ocr_is_fine(service, 
 
     assert await service.delete(document) >= 0
     assert document.ocr_cache_blob is None
+
+
+# --- what "retryable" means --------------------------------------------------
+#
+# `POST /recipes/{id}/retry` guards on `is_terminal` rather than on a list of
+# statuses, so that a status added later is covered without anyone having to
+# remember. It used to name `processing` alone, which the new `ocr` status then
+# walked straight past.
+
+
+@pytest.mark.parametrize(
+    "status",
+    [IngestionStatus.PENDING, IngestionStatus.PROCESSING, IngestionStatus.OCR],
+)
+def test_an_in_flight_document_is_not_terminal(status):
+    """Each of these already has a queue message behind it, so re-queueing adds
+    a second: the document is chunked, embedded and uploaded twice and the two
+    workers' status writes race. `ocr` is the one a user reaches for, because
+    reading a photo genuinely takes twenty seconds and looks stuck."""
+    document = RecipeDocument(status=status.value)
+
+    assert document.is_terminal is False
+
+
+@pytest.mark.parametrize(
+    "status",
+    [IngestionStatus.INDEXED, IngestionStatus.FAILED, IngestionStatus.EMPTY],
+)
+def test_a_finished_document_is_terminal(status):
+    document = RecipeDocument(status=status.value)
+
+    assert document.is_terminal is True
+
+
+def test_every_status_is_either_in_flight_or_terminal():
+    """A new status that nobody classified would silently become retryable
+    while a worker holds it."""
+    for status in IngestionStatus:
+        assert RecipeDocument(status=status.value).is_terminal in (True, False)

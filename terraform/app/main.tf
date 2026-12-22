@@ -143,7 +143,16 @@ locals {
     # unconfigured endpoint is simply inert, so it is cheaper to set once than
     # to maintain a third map for one variable. The custom-subdomain endpoint
     # is what the platform layer emits, which is the form keyless auth needs.
-    DOCUMENT_INTELLIGENCE_ENDPOINT = local.platform.document_intelligence_endpoint
+    #
+    # `try`, because reading an output the applied state does not hold is a
+    # hard error rather than a null - and this one is new, so until somebody
+    # applies the platform layer it is absent. Without the fallback this line
+    # alone would fail every plan and every apply of this layer, including the
+    # pipeline's, before a single resource was touched. Blank is also the
+    # honest value for "the account does not exist yet": the app reads it as
+    # "OCR is off" and a photo upload fails its own row, which is exactly what
+    # a laptop and docker compose already get.
+    DOCUMENT_INTELLIGENCE_ENDPOINT = try(local.platform.document_intelligence_endpoint, "")
 
     # The queue is the handover between the two, so neither may fall back to
     # the in-process one: an upload accepted by the API has to be visible to

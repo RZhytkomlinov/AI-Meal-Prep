@@ -414,3 +414,31 @@ async def test_a_scan_too_long_for_the_tier_never_reaches_the_ocr_status(
 
     assert seen == []
     assert document.status == IngestionStatus.FAILED.value
+
+
+async def test_a_document_that_ocrs_then_fails_still_records_its_cache_path(
+    settings, queue, search, container, session, user, ocr_client, monkeypatch
+):
+    """The hole the first fix left. Embedding can throttle and the index can
+    reject a batch, and either leaves the transcription on disk - so a path
+    recorded only on success means a document that read fine and failed later
+    is deleted with the recipe's full text left behind, and no way to find it
+    once the content hash has gone with the bytes."""
+
+    async def reject(*_args, **_kwargs):
+        raise RuntimeError("the index is having a moment")
+
+    monkeypatch.setattr(search, "upload_documents", reject)
+    document = await _row(
+        session, user, filename="IMG_4013.jpg", content=PHOTO, container=container
+    )
+    ocr = DocumentOcr(ocr_client, settings.document_intelligence, cache_container=container)
+    worker = _worker(settings, queue, search, container, session, ocr=ocr)
+
+    await worker._handle(_received(document))
+    await session.refresh(document)
+
+    assert document.status == IngestionStatus.FAILED.value
+    assert document.ocr_cache_blob is not None
+    assert document.ocr_cache_blob in container.blobs
+    assert document.ocr_pages == 1

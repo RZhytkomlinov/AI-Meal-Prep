@@ -21,7 +21,7 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 485 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Suite | 506 passing; `ruff check`, `ruff format --check` and `mypy` clean |
 | Branch | `main`, 16 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
@@ -130,6 +130,26 @@ number nobody had checked:
 - Plus: a mean confidence of `0.0` where the response carried no confidences at
   all, which put good documents at the top of a "read badly" list; two comments
   that described checks not where they said they were.
+
+**What the second review found**, also fixed in the same pull request. Three
+of the six were consequences the first round had not followed far enough:
+
+- `terraform/app` reads the platform layer's state, where a missing output is a
+  hard error - so adding one output made the whole app layer un-plannable until
+  `platform/` was applied by hand, which is the one layer the pipeline cannot
+  apply. `Deploy -> plan` would have sat red in the public Actions history.
+  Read with `try(..., "")` now.
+- `POST /recipes/{id}/retry` refused only `processing`, so a document mid-OCR
+  could be re-queued: chunked, embedded and uploaded twice, with two workers
+  racing to write its status. It guards on `is_terminal` now.
+- The cache path was recorded only by `mark_indexed`, so a document that OCR'd
+  and *then* failed to index left the transcription orphaned after all - the
+  same defect, in the failure path. `record_ocr` writes it the moment the text
+  arrives.
+- Plus: the corrupt-cache guard did not cover valid JSON of the wrong shape, so
+  a `[]` in the cache would have been retried to the attempt limit instead of
+  costing one page; the BMP check was strict enough to refuse real bitmaps; and
+  a response with no page breakdown silenced the truncation check.
 
 **Still to do for this feature**, carried into PR 21 and 22: the browser-side
 downscale to 2048px (a phone photo is 3-8 MB and `prebuilt-read` gains nothing
