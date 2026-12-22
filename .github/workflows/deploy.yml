@@ -196,11 +196,11 @@ jobs:
         run: terraform destroy -input=false -auto-approve -no-color
 
       # The UI has no build step, so "deploying" it is writing one config file
-      # and uploading the folder. The deployment token is read here rather than
-      # stored as a secret: this job's identity is already Contributor on the
-      # resource group, so it can ask for the token it needs and nothing
-      # long-lived is kept. `--env production` is what puts it on the default
-      # hostname rather than in a preview environment.
+      # and uploading the folder. The deployment token comes from the layer's
+      # own `ui_deployment_token` output rather than from a GitHub secret or an
+      # `az` call: Terraform already has it, and nothing long-lived is stored.
+      # `--env production` is what puts the upload on the default hostname
+      # rather than in a preview environment.
       - name: Deploy the UI
         if: inputs.action == 'apply'
         run: |
@@ -208,16 +208,10 @@ jobs:
           echo "::group::config.js"
           cat ../../simple_ui/config.js
           echo "::endgroup::"
-          token="$(az staticwebapp secrets list \
-            --name "$(terraform output -raw ui_name)" \
-            --resource-group "$(terraform output -raw resource_group_name)" \
-            --query properties.apiKey -o tsv)"
-          npx --yes @azure/static-web-apps-cli@2 deploy ../../simple_ui \
+          token="$(terraform output -raw ui_deployment_token)"
+          npx --yes @azure/static-web-apps-cli@2.1.0 deploy ../../simple_ui \
             --deployment-token "$token" \
             --env production
-        env:
-          # The CLI otherwise tries to open a browser to pick a subscription.
-          SWA_CLI_DEPLOY_DRY_RUN: "false"
 
       - name: Where it landed
         if: inputs.action == 'apply'

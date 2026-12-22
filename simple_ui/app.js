@@ -113,9 +113,13 @@ async function accessToken() {
   } catch (error) {
     if (error instanceof msal.InteractionRequiredAuthError) {
       // Consent, MFA or an expired refresh token: the user has to be asked.
-      await msalApp.acquireTokenRedirect(request);
-      // acquireTokenRedirect navigates away; nothing after this runs.
-      return "";
+      // `acquireTokenRedirect` resolves once it has *started* the navigation,
+      // and the browser does not abandon the current task to leave the page -
+      // so returning an empty string here races, and the caller can get as far
+      // as sending `Authorization: Bearer ` and showing the 401's advice about
+      // a misconfigured scope for what is an ordinary consent prompt.
+      msalApp.acquireTokenRedirect(request);
+      throw new Error("Signing you in again - this page is about to redirect.");
     }
     throw error;
   }
@@ -193,48 +197,75 @@ function text(value) {
   return value === null || value === undefined || value === "" ? "-" : String(value);
 }
 
-/** Rows for a grocery list, whose shape is {item: quantity} either way. */
-function groceryRows(list) {
-  if (!list || typeof list !== "object") {
-    return [];
+/** "400 g" from {quantity: 400, unit: "g"} - a number with no unit is a trap. */
+function quantityLine(entry) {
+  if (typeof entry === "string") {
+    return entry;
   }
-  const items = Array.isArray(list.items) ? list.items : null;
-  if (items) {
-    return items.map((entry) =>
-      typeof entry === "object"
-        ? [text(entry.name ?? entry.item), text(entry.quantity ?? entry.amount)]
-        : [String(entry), ""],
-    );
-  }
-  return Object.entries(list).map(([key, value]) => [
-    key,
-    typeof value === "object" ? JSON.stringify(value) : text(value),
-  ]);
+  return [entry.quantity, entry.unit, entry.name].filter((part) => part || part === 0).join(" ");
 }
 
+/**
+ * Rows for a grocery list: [name, quantity, unit, the original item].
+ *
+ * The server's shape is `GroceryList` - `{items: [{name, quantity, unit,
+ * estimated_price, used_in}], already_in_pantry, estimated_total}` - and the
+ * item is carried through rather than flattened away, because an edit has to
+ * be sent back in that same shape. Quantity and unit stay in separate columns
+ * for the same reason, and because "2" on its own means two grams as readily
+ * as two kilograms.
+ */
+function groceryRows(list) {
+  const items = Array.isArray(list?.items) ? list.items : [];
+  return items.map((entry) =>
+    typeof entry === "object"
+      ? [text(entry.name), entry.quantity ?? "", text(entry.unit), entry]
+      : [String(entry), "", "-", { name: String(entry) }],
+  );
+}
+
+/**
+ * Name, quantity, unit - one row per grocery item.
+ *
+ * When `editable`, only the quantity is an input, and the row's whole original
+ * item is stashed on it. That is what lets an edit be sent back as a
+ * `GroceryList` rather than as a flat `{name: "500"}` dictionary: the server
+ * saves an edited list **as the user left it**, so a flattened one would be
+ * what every later reader of that state gets, units, pantry list and total
+ * included.
+ */
 function fillTable(tbodyId, rows, { editable = false } = {}) {
   const tbody = $(tbodyId);
   tbody.replaceChildren();
-  for (const [name, quantity] of rows) {
+  for (const [name, quantity, unit, item] of rows) {
     const tr = document.createElement("tr");
     const nameCell = document.createElement("td");
     nameCell.textContent = name;
+
     const quantityCell = document.createElement("td");
+    const shown = quantity === "" || quantity === null || quantity === undefined
+      ? ""
+      : String(quantity);
     if (editable) {
       const input = document.createElement("input");
       input.type = "text";
+      input.inputMode = "decimal";
       // Both, and not just `.value`: assigning the property leaves
       // `defaultValue` as the empty attribute, so "has the user changed this?"
       // would answer yes for every row and send an "edit" decision for a list
       // nobody touched.
-      input.value = quantity;
-      input.defaultValue = quantity;
-      input.dataset.item = name;
+      input.value = shown;
+      input.defaultValue = shown;
+      input.dataset.item = JSON.stringify(item);
       quantityCell.appendChild(input);
     } else {
-      quantityCell.textContent = quantity;
+      quantityCell.textContent = shown || "-";
     }
-    tr.append(nameCell, quantityCell);
+
+    const unitCell = document.createElement("td");
+    unitCell.textContent = unit;
+
+    tr.append(nameCell, quantityCell, unitCell);
     tbody.appendChild(tr);
   }
 }
@@ -508,52 +539,113 @@ async function search(event) {
 
 /* -- the agent --------------------------------------------------------- */
 
+// The grocery list the run is currently suspended on. Held because an edit has
+// to be sent back whole, and the fields the user cannot edit have to survive
+// the round trip.
+let pendingGroceryList = null;
+
 function resetAgentPanels() {
   for (const id of ["clarify", "review", "plan", "blocked"]) {
     $(id).hidden = true;
   }
 }
 
+// The slots a `DayPlan` carries, in the order they are eaten. A day holds
+// `breakfast`, `lunch` and `dinner` as three nullable objects - there is **no**
+// `meals` array in the JSON. `WeekPlan.all_meals()` and `DayPlan.meals()` are
+// Python methods on the server's own model and never cross the wire, which is
+// exactly the kind of thing a client can get wrong without erroring: reading
+// `day.meals` yields `undefined`, renders an empty list under every heading,
+// and looks like the model returned nothing.
+const MEAL_SLOTS = ["breakfast", "lunch", "dinner"];
+
+/** One meal as "Spaghetti carbonara - 25 min", with its ingredients under it. */
+function mealItem(slot, meal) {
+  const li = document.createElement("li");
+  const line = document.createElement("span");
+  line.textContent =
+    `${slot}: ${meal.name}` + (meal.prep_minutes ? ` - ${meal.prep_minutes} min` : "");
+  li.appendChild(line);
+
+  if (meal.ingredients?.length) {
+    const sub = document.createElement("p");
+    sub.className = "note";
+    sub.textContent = meal.ingredients.map(quantityLine).join(", ");
+    li.appendChild(sub);
+  }
+  if (meal.notes) {
+    const notes = document.createElement("p");
+    notes.className = "note";
+    notes.textContent = meal.notes;
+    li.appendChild(notes);
+  }
+  return li;
+}
+
 function renderPlan(weekPlan) {
   const container = $("plan-body");
   container.replaceChildren();
-  const days = weekPlan?.days || weekPlan?.week || [];
-  if (!Array.isArray(days) || days.length === 0) {
+  const days = Array.isArray(weekPlan?.days) ? weekPlan.days : [];
+  if (days.length === 0) {
+    // Only when there is genuinely no `days` array. A plan whose days are all
+    // empty is a different thing and says so below.
     const pre = document.createElement("pre");
     pre.textContent = JSON.stringify(weekPlan, null, 2);
     container.appendChild(pre);
     return;
   }
+
+  if (weekPlan.summary) {
+    const summary = document.createElement("p");
+    summary.textContent = weekPlan.summary;
+    container.appendChild(summary);
+  }
+
   for (const day of days) {
     const article = document.createElement("article");
     const heading = document.createElement("h4");
-    heading.textContent = day.day || day.name || "Day";
+    heading.textContent = day.day || "Day";
     article.appendChild(heading);
-    const meals = day.meals || [];
+
     const ul = document.createElement("ul");
-    for (const meal of meals) {
-      const li = document.createElement("li");
-      const parts = [meal.name || meal.title, meal.meal_type, meal.servings && `${meal.servings} servings`]
-        .filter(Boolean)
-        .join(" · ");
-      li.textContent = parts;
-      if (meal.ingredients?.length) {
-        const sub = document.createElement("p");
-        sub.className = "note";
-        sub.textContent = meal.ingredients
-          .map((ingredient) =>
-            typeof ingredient === "string"
-              ? ingredient
-              : [ingredient.quantity, ingredient.unit, ingredient.name].filter(Boolean).join(" "),
-          )
-          .join(", ");
-        li.appendChild(sub);
+    for (const slot of MEAL_SLOTS) {
+      const meal = day[slot];
+      if (meal) {
+        ul.appendChild(mealItem(slot, meal));
       }
-      ul.appendChild(li);
     }
-    article.appendChild(ul);
+    if (!ul.children.length) {
+      const empty = document.createElement("p");
+      empty.className = "note";
+      empty.textContent = "No meal planned.";
+      article.appendChild(empty);
+    } else {
+      article.appendChild(ul);
+    }
     container.appendChild(article);
   }
+}
+
+/**
+ * What was left off the list, and what it comes to.
+ *
+ * `already_in_pantry` exists precisely so a user can see *why* something is
+ * missing - the schema says as much - and a UI that drops it turns a
+ * deliberate omission into an apparent bug in the list.
+ */
+function renderPantry(id, list, total) {
+  const node = $(id);
+  const pantry = Array.isArray(list?.already_in_pantry) ? list.already_in_pantry : [];
+  const sum = total ?? list?.estimated_total;
+  const parts = [];
+  if (pantry.length) {
+    parts.push(`Left off, already in your pantry: ${pantry.join(", ")}.`);
+  }
+  if (sum != null) {
+    parts.push(`Estimated total: ${Number(sum).toFixed(2)}.`);
+  }
+  node.textContent = parts.join(" ");
+  node.hidden = parts.length === 0;
 }
 
 function handleRunResponse(response) {
@@ -568,11 +660,13 @@ function handleRunResponse(response) {
   }
 
   if (response.status === "awaiting_review") {
-    fillTable("grocery-body", groceryRows(response.pending?.grocery_list), { editable: true });
+    pendingGroceryList = response.pending?.grocery_list ?? null;
+    fillTable("grocery-body", groceryRows(pendingGroceryList), { editable: true });
     $("review-cost").textContent =
       response.pending?.estimated_cost != null
         ? `Estimated cost: ${response.pending.estimated_cost.toFixed(2)}`
         : "";
+    renderPantry("review-pantry", pendingGroceryList);
     $("review").hidden = false;
     setStatus("agent-status", "A plan is ready and the grocery list is waiting for you.");
     return;
@@ -591,6 +685,7 @@ function handleRunResponse(response) {
   $("final-grocery").hidden = rows.length === 0;
   $("final-grocery-heading").hidden = rows.length === 0;
   fillTable("final-grocery-body", rows);
+  renderPantry("final-pantry", response.grocery_list, response.estimated_cost);
   $("citations").textContent = response.citations?.length
     ? `Drew on your recipes: ${response.citations.join(", ")}`
     : "No recipe of yours was cited; the plan came from the model alone.";
@@ -646,16 +741,37 @@ async function answerClarification(event) {
 }
 
 async function approveGroceries() {
-  // Read the inputs back, so an edited quantity is what gets saved. The server
-  // stores an edited list as the user left it rather than regenerating it.
-  const edited = {};
+  // Read the inputs back and rebuild a GroceryList of the same shape the
+  // server sent. It saves an edited list as the user left it rather than
+  // regenerating it, so whatever goes up here is what the run finishes with
+  // and what anything downstream reads: a flat {name: "500"} would quietly
+  // throw away every unit, `already_in_pantry` and `estimated_total`.
+  const items = [];
   let changed = false;
   for (const input of $("grocery-body").querySelectorAll("input[data-item]")) {
-    edited[input.dataset.item] = input.value;
+    const item = { ...JSON.parse(input.dataset.item) };
     if (input.value !== input.defaultValue) {
       changed = true;
+      // Keep it a number where it was one. A quantity the user typed as prose
+      // ("a handful") is kept verbatim rather than turned into null, since the
+      // point of the edit is that it is theirs.
+      const asNumber = Number(input.value);
+      item.quantity =
+        input.value.trim() === ""
+          ? null
+          : Number.isFinite(asNumber)
+            ? asNumber
+            : input.value;
     }
+    items.push(item);
   }
+  const edited = {
+    items,
+    // Carried through untouched: neither is editable here, and dropping them
+    // is how the shape gets lost.
+    already_in_pantry: pendingGroceryList?.already_in_pantry ?? [],
+    estimated_total: pendingGroceryList?.estimated_total ?? 0,
+  };
   setStatus("agent-status", "Finishing the run...");
   $("approve").disabled = true;
   try {

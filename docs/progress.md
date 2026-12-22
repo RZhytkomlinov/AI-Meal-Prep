@@ -486,11 +486,51 @@ decode: a PDF re-encoded as an image would lose its text layer and start
 costing OCR pages, and a HEIC the browser cannot decode is sent as it is and
 may still be refused, which is honest rather than silently corrupting it.
 
-**What is verified and what is not.** The page was served and loaded in a real
-browser: it parses, MSAL initialises, the configuration guard fires with the
-file as committed, and every panel renders. Nothing here has yet talked to a
-running API or completed a sign-in - that is PR 21, which is also where the
-redirect URI gets registered by hand.
+**What the first review found, and why it is the argument for reviewing a
+client against the server's schemas.** Two of the six were real bugs in the
+headline feature, and both came from reading `agent/graph_schemas.py` rather
+than the UI.
+
+`renderPlan` read `day.meals`. There is no such field: a `DayPlan` carries
+`day`, `breakfast`, `lunch` and `dinner`, and `meals()` is a Python method on
+the server's own model that never crosses the wire. So the array was always
+empty and **every day rendered as a heading with nothing under it** - the one
+output the application exists to produce, blank, with a correct response behind
+it and nothing erroring. `meal.meal_type` and `meal.servings` were invented in
+the same way, while `prep_minutes`, `notes` and the plan's `summary` were never
+shown at all.
+
+The grocery edit was worse than it looked. `groceryRows` flattened the server's
+`GroceryList` to `[name, quantity]` pairs and sent back `{name: "500"}` - and
+`build_grocery_list`'s review branch does `GroceryList.model_validate(edited)`.
+`GroceryList` has `extra="ignore"` and every field defaulted, so that dict
+**validates**, as a list with zero items: a user who edited one quantity would
+have had their entire grocery list silently emptied, logged as "User edited the
+grocery list to 0 item(s)". The row now carries its whole original item through
+the table and the edit is sent back as a real `GroceryList`, with the quantity
+kept numeric where it was numeric, and `already_in_pantry` and
+`estimated_total` carried across rather than dropped. `already_in_pantry` is
+also rendered now, which is what it is for - the schema says it is kept "so the
+user can see why something is missing", and dropping it turns a deliberate
+omission into what looks like a missing item.
+
+The other three: the workflow had an invented `SWA_CLI_DEPLOY_DRY_RUN`
+variable with a comment describing behaviour that does not happen when
+`--deployment-token` is passed; the deployment token was fetched with `az` and
+two new Terraform outputs when `ui_deployment_token` already existed three
+lines above; and `accessToken` returned an empty string while an auth redirect
+was still pending, which can send one `Authorization: Bearer ` and show advice
+about a misconfigured scope for an ordinary consent prompt.
+
+**What is verified and what is not.** The page was served and driven in a real
+browser. Both fixed paths were checked against payloads in the server's own
+shapes: a `WeekPlan` renders its days, meals, prep times, ingredients with
+units, notes and summary, and says "No meal planned" for an empty day; an
+edited quantity goes up as a complete `GroceryList` with `quantity: 500` as a
+number and every other field intact, while an untouched list goes up as
+`{"action": "approve"}`. Nothing here has yet talked to a running API or
+completed a sign-in - that is PR 21, which is also where the redirect URI gets
+registered by hand.
 
 ---
 

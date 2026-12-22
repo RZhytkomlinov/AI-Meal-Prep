@@ -8,20 +8,6 @@ output "ui_url" {
   value       = "https://${azurerm_static_web_app.ui.default_host_name}"
 }
 
-# The two names the deploy workflow needs to ask Azure for the Static Web App's
-# deployment token. It reads the token at deploy time rather than holding it as
-# a GitHub secret: the job's identity is already Contributor on the resource
-# group, so nothing long-lived has to be stored for it.
-output "ui_name" {
-  description = "The Static Web App's resource name."
-  value       = azurerm_static_web_app.ui.name
-}
-
-output "resource_group_name" {
-  description = "The resource group everything lives in."
-  value       = local.platform.resource_group_name
-}
-
 output "registry_login_server" {
   description = "For `az acr login`, and the prefix of the tag the deploy workflow pushes."
   value       = azurerm_container_registry.main.login_server
