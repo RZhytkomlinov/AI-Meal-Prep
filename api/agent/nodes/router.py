@@ -25,6 +25,7 @@ from agent.state import AsyncNode, Intent, MealPlanState
 from config.llm import ModelFactory
 from config.settings import Settings
 from observability.logger import logger
+from prompts import ROUTER
 
 
 class IntentClassification(BaseModel):
@@ -36,14 +37,6 @@ class IntentClassification(BaseModel):
 VALID_INTENTS = get_args(Intent)
 EvaluationRoute = Literal["pass", "retry_generate", "retry_swap", "blocked"]
 
-_ROUTER_PROMPT = """Classify the user's request into exactly one category:
-- full_week_plan: they want a new or updated full week of meals
-- swap_single_meal: they want to change one specific meal in an existing plan
-- grocery_list: they only want a shopping list for the plan they already have
-- clarify: the request is too ambiguous to act on
-
-Request: {request_text}"""
-
 
 def make_classify_intent_node(settings: Settings, models: ModelFactory) -> AsyncNode:
     """The intent classifier, bound to ``settings`` and the shared model factory."""
@@ -52,7 +45,7 @@ def make_classify_intent_node(settings: Settings, models: ModelFactory) -> Async
         try:
             result = await models.structured(
                 IntentClassification, temperature=settings.llm.router_temperature
-            ).ainvoke(_ROUTER_PROMPT.format(request_text=state.get("request_text", "")))
+            ).ainvoke(ROUTER.format(request_text=state.get("request_text", "")))
             intent = result.intent.strip().lower()
         except Exception:
             logger.exception("Intent classification failed; treating as a full week plan")

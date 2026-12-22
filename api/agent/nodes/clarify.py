@@ -19,6 +19,7 @@ from agent.state import AsyncNode, MealPlanState
 from config.llm import ModelFactory
 from config.settings import Settings
 from observability.logger import logger
+from prompts import CLARIFY
 
 MAX_CLARIFICATIONS = 2
 
@@ -30,18 +31,6 @@ class ClarifyingQuestion(BaseModel):
             "about the single most important missing piece, not several."
         )
     )
-
-
-_PROMPT = """The user's meal-planning request is ambiguous. Ask one short \
-question that would let you act on it.
-
-Their request: {request_text}
-
-What you already know about them:
-  Allergies: {allergies}
-  Preferences: {preferences}
-
-Do not ask about anything listed above - you already have it."""
 
 
 def make_clarify_node(settings: Settings, models: ModelFactory) -> AsyncNode:
@@ -59,7 +48,7 @@ def make_clarify_node(settings: Settings, models: ModelFactory) -> AsyncNode:
             result = await models.structured(
                 ClarifyingQuestion, temperature=settings.llm.router_temperature
             ).ainvoke(
-                _PROMPT.format(
+                CLARIFY.format(
                     request_text=state.get("request_text", ""),
                     allergies=", ".join(state.get("allergies", [])) or "none",
                     preferences=state.get("preferences", []),

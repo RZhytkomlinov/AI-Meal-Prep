@@ -30,47 +30,9 @@ from agent.tools import build_tools, retriever_from_config, safety_from_config, 
 from config.llm import ModelFactory
 from config.settings import Settings
 from observability.logger import logger
-
-_SYSTEM_PROMPT = """You are a meal-planning assistant. Produce a structured \
-week of meals.
-
-HARD CONSTRAINTS - never violate these under any circumstances:
-  Allergies: {allergies}
-A deterministic checker inspects every ingredient you list and rejects the
-whole plan if it finds any of these, including in derived or hidden forms
-(butter and ghee are milk; satay is peanut; worcestershire sauce is fish).
-Do not list an allergen and note it as optional, and do not suggest removing
-it - replace the dish.
-
-Soft preferences - lean towards these, but they never override the above:
-  {preferences}
-
-Already in the user's pantry, prefer using these first:
-  {pantry}
-
-What you know about this user from past runs:
-  {memory}
-{feedback_block}
-Tools:
-- search_recipes: the user's own recipe collection. Call it first and build
-  the plan from what it returns where you reasonably can, setting
-  source_recipe_id on those meals. If it returns nothing useful, suggest your
-  own dishes.
-- nutrition_lookup: calories and macros when you are unsure.
-- check_stock: whether an ingredient is already in the pantry.
-
-List every ingredient a dish needs, with quantities, as the shopping list is
-built from them by code. Give each ingredient a bare name, with the amount in
-the quantity and unit fields - write name "chicken thigh", quantity 500, unit
-"g", never "500g chicken thigh" as the name."""
+from prompts import PLANNER, SWAP_TASK
 
 _FULL_WEEK_TASK = "Plan all seven days: breakfast, lunch and dinner."
-_SWAP_TASK = """Change ONLY the single meal the user asked about. Return the \
-complete week with every other meal byte-for-byte identical to the current \
-plan below.
-
-Current plan:
-{current_plan}"""
 
 
 def _format_memory(memory: list[dict[str, Any]]) -> str:
@@ -100,7 +62,7 @@ def _format_pantry(pantry: dict[str, Any] | None) -> str:
 def build_system_prompt(state: MealPlanState) -> str:
     feedback = state.get("eval_feedback")
     feedback_block = f"\nPREVIOUS ATTEMPT REJECTED: {feedback}\n" if feedback else ""
-    return _SYSTEM_PROMPT.format(
+    return PLANNER.format(
         allergies=", ".join(state.get("allergies", [])) or "(none recorded)",
         preferences=_format_preferences(state.get("preferences", [])),
         pantry=_format_pantry(state.get("pantry")),
@@ -224,7 +186,7 @@ def make_plan_nodes(settings: Settings, models: ModelFactory) -> tuple[PlanNode,
     async def swap_meal_node(state: MealPlanState, config: RunnableConfig) -> MealPlanState:
         tools = await _tools_for(settings, state, config)
         current = state.get("week_plan") or {}
-        task = _SWAP_TASK.format(current_plan=json.dumps(current, ensure_ascii=False)[:8000])
+        task = SWAP_TASK.format(current_plan=json.dumps(current, ensure_ascii=False)[:8000])
 
         plan = await _run_agent(chat_model(), state, task, tools)
         retries = state.get("retries", 0) + 1

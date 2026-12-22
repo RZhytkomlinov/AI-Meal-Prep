@@ -81,6 +81,19 @@ async def get_mcp_tools(
     for name in server_names:
         if name not in SERVER_NAMES:
             raise ValueError(f"Unknown MCP server {name!r}; expected one of {SERVER_NAMES}")
+        # Indexed, not `getattr(..., "")`: a blank URL means "this server was
+        # not deployed", while a *missing* setting means somebody added a name
+        # to SERVER_NAMES and not to MCPSettings, which is a bug and must not
+        # read as the same thing. AttributeError at the first call is the loud
+        # answer that deserves.
+        if not getattr(settings.mcp, f"{name}_url"):
+            # Not deployed is not the same as down: there is nothing to connect
+            # to, so connecting would log an exception per request forever. It
+            # also lets the offline agent eval run with no network at all - the
+            # defaults point at localhost, and a test that connects to
+            # localhost is still a test that touches the network.
+            logger.debug("MCP server %r has no URL configured; skipping it", name)
+            continue
         try:
             tools.extend(await client.get_tools(server_name=name))
         except Exception:

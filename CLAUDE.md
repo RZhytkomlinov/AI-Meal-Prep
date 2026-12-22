@@ -20,7 +20,9 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   agent/              LangGraph graph, state, nodes and tools
   rags/               index schema, parsing, OCR, chunking, extraction,
                       ingestion queue, worker, retrieval, allergen taxonomy
-  evals/              retrieval evaluation: corpus, gold questions, metrics
+  prompts/            every prompt the app sends, each with a version
+  evals/              retrieval and agent evaluation: corpus, gold
+                      questions, scenarios, metrics
   mcp_client/         MCP client the agent uses
   mcp_servers/        three standalone MCP tool servers
   alembic/            migrations
@@ -46,6 +48,9 @@ uv run alembic revision --autogenerate -m "description"
 uv run python -m rags.index_schema      # create/update the search index
 uv run python -m rags.worker            # ingestion worker (own process)
 uv run pre-commit install               # once per clone
+
+# agent evaluation - offline, no Azure, exits non-zero on any violation
+uv run python -m evals.run_agent_eval --out evals/agent_results.md
 
 # retrieval evaluation
 uv run python -m evals.build_corpus                        # write the corpus files
@@ -390,6 +395,73 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   query rate (F0: 5 RPS, in its own column), so whether a shield call is metered
   the same way is unconfirmed and the arithmetic above is the conservative
   reading rather than a measured fact.
+- **Every prompt lives in `prompts/` and carries a version.** A prompt edited
+  in place leaves no trace in a result: the agent eval reports an allergen
+  violation rate, a pass rate and a mean attempt count, and a score that moved
+  between two runs could be the prompt, the model, the taxonomy or the scenario
+  set with nothing to tell them apart. So each `Prompt` has a `name`, a
+  `version` and its `template`, `trace_metadata` puts `prompt_versions` on
+  every Langfuse trace, and the eval report prints the same line. The version
+  is **not** a hash of the text - a hash changes when a typo is fixed, says
+  nothing about intent and cannot be said out loud - it is a date and a
+  counter, so "the planner went to 2026-12-22.2 and the violation rate stayed
+  at zero" is a sentence somebody can write.
+  `test_every_prompt_text_is_pinned_to_its_version` holds a digest beside each
+  version, so **editing a prompt without bumping it fails the suite**, and the
+  failure prints the lines to paste. The package sits at the import root rather
+  than under `agent/` because `rags/extraction.py` has a prompt too and `rags`
+  importing `agent` would be backwards. A node must not grow a prompt of its
+  own again: `test_no_node_still_carries_a_prompt_of_its_own` greps for the
+  shape they all had.
+- **The agent eval scripts the model, and that is the point rather than a
+  budget.** `evals/run_agent_eval.py` runs the real compiled graph against
+  plans a model *could* return - including a satay dinner for somebody
+  allergic to peanuts - and scores what comes out. A real model cannot be made
+  to return that plan on demand, and it is the only case the guard exists for,
+  so scripting is the only way to ask the question at all. Four things about it
+  are deliberate. **The metric calls the guard's own
+  `find_violations`**, not a second implementation: the first version
+  intersected canonical taxonomy output with a lowercased copy of the user's
+  allergy label, and the guard normalises a label before comparing while that
+  did not - so on a plan containing `ghee`, `milk` scored a violation and
+  **`dairy` scored none**, as did `Peanuts` and `tree nuts`. Those are ordinary
+  values, because `user.allergy_labels` comes from SQL rather than a controlled
+  vocabulary, so the one number with a correct value could read 0.0% for a run
+  that served the allergen and that the guard had flagged. A metric that can
+  report a false zero is worse than none. For the same reason the slot list is
+  `MEAL_SLOTS` rather than a copy of it: a metric narrower than the guard hides
+  a failure instead of inventing one. It is scored through
+  **`routers/agent._to_response`**, the router's own mapping, not through graph
+  state: the question is what reached the
+  user, and a guard that rejects a plan and then returns it anyway would pass
+  every assertion written one level in. It makes **no network call** -
+  `offline_settings()` blanks the three MCP URLs and `get_mcp_tools` skips a
+  server with no URL, because the defaults point at localhost and a test that
+  connects to localhost still touches the network. The scripted model answers
+  with a **tool call**, not with content: `create_agent` with
+  `response_format=WeekPlan` resolves to a `ToolStrategy` that waits for a call
+  to a tool named after the schema, and a model answering in content is asked
+  again forever - the first version segfaulted the interpreter rather than
+  failing a scenario. And the **scenario set has to cut both ways**: a taxonomy
+  that blocked everything would score a perfect violation rate and be useless,
+  so coconut-against-tree-nut and buckwheat-against-gluten are in there, marked
+  with `lookalike`, and a test asserts at least one is present. **The predicate
+  has to be `lookalike` and not "completes with an allergy on file"**: the
+  first version asserted the latter, which the plain clean-plan scenario
+  satisfies, so both lookalike scenarios could have been deleted with the test
+  still green.
+  Two more things a scenario must assert, both because a node swallows what
+  would otherwise show up. `clarify_node` wraps its model call in a bare
+  `except Exception` and substitutes a canned question, so a status of
+  `awaiting_clarification` says only that *something* interrupted - a scenario
+  that scripts no question, or a broken `ScriptedModels`, reached
+  `interrupt()` and passed. `expect_question` is what closes that, and the
+  runner now refuses a `structured` key it cannot build rather than dropping
+  it. And a reply that is **not** valid JSON is answered as message content
+  rather than as a tool call: prose and a fenced block are exactly what
+  `extract_week_plan` is forgiving about, so they have to be writable as
+  scenarios - parsing them in the model would make that impossible and would
+  end the whole run in a `JSONDecodeError` instead of failing one row.
 - Timestamps use `models.base.utcnow()`, which compiles per dialect, so the
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
@@ -740,13 +812,12 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## State of play
 
-Phases 0 (foundation), 1 (retrieval), 2 (agent correctness) and **4 (ship
-it) are done** - per-user rate limiting, the last item, landed 2026-12-22
-(#18). All three layers are
-applied, keep their state in Blob Storage; CI runs lint, types and tests on
-every push and pull request; logs are structured JSON correlated by request
-id and exported to Application Insights; and the deploy workflow
-authenticates by OIDC with no stored credential.
+**All six phases are done.** Phase 3 was the last to close, on 2026-12-22,
+with versioned prompts and the offline agent eval (#22). All three layers are
+applied and keep their state in Blob Storage; CI runs lint, types, tests **and
+the agent eval** on every push and pull request; logs are structured JSON
+correlated by request id and exported to Application Insights; and the deploy
+workflow authenticates by OIDC with no stored credential.
 
 **`app/` was applied on 2026-12-21**, by the deploy workflow rather than a
 laptop - which is the green run in the public Actions history this project
@@ -778,9 +849,9 @@ constructed clients.
 
 **Phase 4 closed on 2026-12-22** with per-user rate limiting (#18), keyed on
 the Entra `oid` rather than the IP; the conventions section above says why
-each of its three design choices is the way it is. Phase 3 has tracing
-(Langfuse, #15) and keyless deployments, and is short Content Safety, offline
-agent evals and versioned prompts. **Phase 5 is finished.** Its code landed 2026-12-22 (#17): photo and
+each of its three design choices is the way it is. **Phase 3 closed on 2026-12-22** too, with versioned
+prompts and the offline agent eval (#22); tracing (Langfuse, #15) and Content
+Safety (#19) came earlier. All six phases are complete. **Phase 5 is finished.** Its code landed 2026-12-22 (#17): photo and
 scanned-PDF upload through Document Intelligence `prebuilt-read`, called from
 the worker, with born-digital PDFs never reaching it. The browser-side
 downscale came with the UI (#20), and the F0 account was applied the same day
@@ -800,7 +871,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 606 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 623 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
@@ -1141,7 +1212,10 @@ has not changed.
   app registration, #13 the notes after #12, #14 what the first `app/` apply
   turned up, #15 Langfuse tracing on its own `TracerProvider`, #16 the UI
   pointed at the auth endpoint that exists, #17 photos and scanned PDFs read
-  with Document Intelligence. (#18, this one, rate-limits per user.)
+  with Document Intelligence, #18 per-user rate limits, #19 Content Safety on
+  user input and retrieved recipes, #20 a UI that actually uses the API, #21
+  the deployment stood up and a readiness check that can fail. (#22, this one,
+  versions the prompts and adds the offline agent eval.)
   `docs/progress.md` lists the five that follow it. Branch from a freshly
   fetched `origin/main`; merges are squashes, so see the convention above
   before stacking anything.
