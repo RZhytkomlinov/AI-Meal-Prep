@@ -21,7 +21,7 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 575 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Suite | 579 passing; `ruff check`, `ruff format --check` and `mypy` clean |
 | Branch | `main`, 18 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
@@ -325,11 +325,51 @@ turning every meal plan into "recipe search is unavailable". With no endpoint
 configured, every check answers "safe, **unchecked**" with no network call -
 and `SafetyVerdict.checked` is what distinguishes that from a real pass.
 
-**What it costs.** F0: 5,000 text records a month, 1,000 a minute, a record
-being 1,000 characters; available in West Europe, one account per region per
-subscription, created rather than adopted for the same reasons as the OCR
-account. Ingestion spends one record per document, not per chunk. A search
-spends one per retrieval, capped at five chunks.
+**What it costs, and the number that does not fit.** F0: 5,000 text records a
+month, 1,000 a minute, a record being 1,000 characters; available in West
+Europe, one account per region per subscription, created rather than adopted for
+the same reasons as the OCR account. Ingestion spends one record per document,
+not per chunk. A search spends one per retrieval.
+
+Screening a request spends **two** - moderation and a shield are separate calls,
+and the API offers no way to combine them. At `RATE_LIMIT_EXPENSIVE_REQUESTS=10`
+per five minutes, which #18 merged the same day, one user is permitted 2,880
+agent requests a day: **5,760 records, more than the whole month's allowance,
+from one person staying inside the published limit.** Once it is gone this
+surface fails closed and every agent route answers 503 until the month turns
+over. The review caught this; the answer is to say which lever gives, and it is
+the rate limit - about 80 requests a day per user is break-even, real demo
+traffic is a fraction of that, and the alternatives are failing open (which
+hands the off switch to anyone who can spend 5,000 records) or blanking the
+endpoint (which removes the screen). S0 is $0.75 per 1,000 records.
+
+**What the first review found.** Three fixes and two things worth writing down.
+
+The shield's per-call cap stopped at five chunks and said nothing about it:
+`DocumentVerdict` reported only `attacked`, so a caller reading "not flagged" as
+"cleared" passed the rest to the model unshielded - and `RecipeSearchInput.top_k`
+is `le=10`, chosen by *the model*, so it was the model deciding how much of its
+own context went unexamined. The cap is now that schema's own ceiling, whatever
+it cuts comes back as `unexamined`, and `shield_hits` drops that too: failing
+closed on the part it could not check, which costs exactly what a flagged drop
+costs. A short chunk is still skipped and is deliberately *not* unexamined -
+it was not looked at either, but it cannot carry an instruction.
+
+The documents call sent `"userPrompt": ""`. The reasoning for not resending the
+prompt is right, but a key with an empty value is not an omitted key, and this
+request is hand-built - a service validating it as non-empty would answer 400,
+which `shield_hits` catches and turns into "returning unshielded hits", on every
+single search, looking exactly like an outage. Both fields are now omitted when
+empty.
+
+The two screens ran in series, up to twenty seconds in front of a request that
+had not begun planning; `asyncio.gather` halves it, and on `/agent/stream` the
+screen runs before the stream opens, so that was time with nothing on screen.
+
+Written down rather than fixed: the quota arithmetic above, and that moderation
+reads only the first `max_chars` of a document, so a long multi-recipe upload is
+screened on its opening 10,000 characters and the rest is indexed unexamined.
+Both are budget decisions, and both now say so where the code makes them.
 
 ---
 

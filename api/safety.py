@@ -39,6 +39,21 @@ chunks shielded in one request, and a document shorter than
 `min_document_chars` is skipped, because a one-line ingredient cannot carry an
 instruction and would spend a record saying so.
 
+**Do the arithmetic before trusting that allowance.** Screening one request
+spends two records - moderation and a shield are separate calls, and the API
+has no way to combine them - so at `RATE_LIMIT_EXPENSIVE_REQUESTS=10` per five
+minutes a single user is permitted 2,880 agent requests a day, or 5,760
+records: more than the whole month's allowance, in one day, from one person
+staying inside the published limit. Once the quota is gone this surface fails
+closed and every agent route answers 503.
+**The rate limit is the lever, not this screen.** The deployed
+`RATE_LIMIT_EXPENSIVE_REQUESTS` is what has to be sized against the quota -
+80 requests a day per user is roughly the break-even for one user, and real
+demo traffic is a fraction of that - because the alternative levers are worse:
+failing open hands the off switch to anyone who can spend 5,000 records, and
+blanking `CONTENT_SAFETY_ENDPOINT` turns the screen off outright. S0 is $0.75
+per 1,000 records if this ever needs to stop being a consideration.
+
 How it fails
 ------------
 Differently per surface, which is the point of not hiding this behind one flag:
@@ -125,14 +140,28 @@ class DocumentVerdict:
     Indexes into the list that was passed, so a caller can drop exactly those
     chunks rather than throwing the whole retrieval away. A retrieval that
     loses one chunk is a worse answer; one that loses all of them is no answer.
+
+    ``unexamined`` is the other half of the answer, and leaving it out was a
+    bug: one call covers at most ``max_documents`` chunks, and a caller that
+    reads "not in ``attacked``" as "cleared" would pass the rest to the model
+    unshielded - at the model's own discretion, since it chooses ``top_k``.
+    Chunks skipped for being too short are *not* in here: they were not
+    examined either, but they cannot carry an instruction, which is why they
+    were skipped.
     """
 
     attacked: frozenset[int]
+    unexamined: frozenset[int] = frozenset()
     checked: bool = True
 
     @property
     def any_attack(self) -> bool:
         return bool(self.attacked)
+
+    @property
+    def droppable(self) -> frozenset[int]:
+        """What a caller should remove: flagged, plus everything the cap cut."""
+        return self.attacked | self.unexamined
 
 
 NO_DOCUMENT_ATTACK = DocumentVerdict(attacked=frozenset(), checked=False)
@@ -163,6 +192,14 @@ class ContentSafety:
         account; raises `SafetyUnavailable` if the service is configured and
         fails, because a caller that cannot tell "safe" from "unknown" will
         treat unknown as safe.
+
+        **Only the first `max_chars` are moderated.** That is right for a
+        typed request, which cannot be longer, and it is a real limit on an
+        uploaded file, which can: a 40 KB collection is screened on its opening
+        10,000 characters and the rest is indexed unexamined. Accepted for
+        cost - the alternative is a record per 1,000 characters of every upload
+        against F0's 5,000 a month - and recorded here rather than discovered
+        later. `RecipeIndexer._moderate` is the caller it applies to.
         """
         if self.client is None or not text.strip():
             return SAFE
@@ -209,15 +246,31 @@ class ContentSafety:
         # Short chunks cannot carry an instruction and would spend a record
         # saying so. Their indexes are kept, so the result still lines up with
         # the list the caller passed.
-        indexed = [
+        candidates = [
             (index, text[: self.settings.max_chars])
             for index, text in enumerate(documents)
             if len(text.strip()) >= self.settings.min_document_chars
-        ][: self.settings.max_documents]
+        ]
+        # The cap is a hard net, not an expectation: `max_documents` defaults to
+        # the maximum `top_k` the search tool's schema allows, so reaching it
+        # means something asked for more than that. Whatever it cuts is
+        # reported as unexamined rather than silently treated as clean.
+        indexed = candidates[: self.settings.max_documents]
+        unexamined = frozenset(index for index, _ in candidates[self.settings.max_documents :])
+        if unexamined:
+            logger.warning(
+                "Prompt Shields covered %d of %d eligible chunks; %d not examined",
+                len(indexed),
+                len(candidates),
+                len(unexamined),
+            )
         if not indexed:
+            # Nothing eligible, and so nothing looked at: `NO_DOCUMENT_ATTACK`
+            # carries `checked=False`, which is what says so. The cap cannot
+            # have cut anything here - there was nothing for it to cut.
             return NO_DOCUMENT_ATTACK
 
-        payload = await self._shield(user_prompt="", documents=[text for _, text in indexed])
+        payload = await self._shield(documents=[text for _, text in indexed])
         analyses = payload.get("documentsAnalysis") or []
         attacked = {
             indexed[position][0]
@@ -230,18 +283,36 @@ class ContentSafety:
                 len(attacked),
                 len(indexed),
             )
-        return DocumentVerdict(attacked=frozenset(attacked))
+        return DocumentVerdict(attacked=frozenset(attacked), unexamined=unexamined)
 
-    async def _shield(self, *, user_prompt: str, documents: Sequence[str]) -> dict[str, Any]:
-        """One `text:shieldPrompt` call, through the SDK's own pipeline."""
+    async def _shield(
+        self, *, user_prompt: str = "", documents: Sequence[str] = ()
+    ) -> dict[str, Any]:
+        """One `text:shieldPrompt` call, through the SDK's own pipeline.
+
+        Either field is **omitted** when it is empty rather than sent blank.
+        The API takes `userPrompt` and `documents` as independently optional,
+        and sending a key with an empty value is not the same as leaving it
+        out - a service that validated `userPrompt` as non-empty would answer
+        400, which `check_documents`' caller catches and turns into "returning
+        unshielded hits". That failure is indistinguishable from an outage and
+        would happen on every single search, so the request carries only the
+        half it means.
+        """
         if self.client is None:  # pragma: no cover - guarded by every caller
             raise SafetyUnavailable("Content Safety is not configured")
+
+        body: dict[str, Any] = {}
+        if user_prompt:
+            body["userPrompt"] = user_prompt
+        if documents:
+            body["documents"] = list(documents)
 
         request = HttpRequest(
             "POST",
             _SHIELD_PATH,
             params={"api-version": _SHIELD_API_VERSION},
-            json={"userPrompt": user_prompt, "documents": list(documents)},
+            json=body,
         )
         try:
             response = await asyncio.wait_for(

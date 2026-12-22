@@ -18,7 +18,9 @@ uploads reach their own model context too**, and a recipe whose method section
 says to ignore the allergy list is injection whoever uploaded it - a file
 downloaded from a forum is not meaningfully "their own" text. So every hit is
 put through Prompt Shields before it is formatted, and a hit the shield flags
-is dropped. Dropped, not refused: a retrieval short one recipe is a worse
+is dropped - as is one the shield had no room to look at, because one call
+covers a bounded number of chunks and the model is the one that chooses
+``top_k``. Dropped, not refused: a retrieval short one recipe is a worse
 answer, while one that fails outright is no answer, and the allergen guard
 downstream still fails closed on whatever does get through.
 
@@ -131,15 +133,25 @@ async def shield_hits(
         )
         return outcome
 
-    if not verdict.any_attack:
+    # Flagged *and* unexamined. One call covers at most `max_documents` chunks,
+    # and the model chooses `top_k`, so "not flagged" is not the same as
+    # "cleared" - a chunk the cap cut has to be dropped rather than passed
+    # along, which is failing closed on the part that could not be checked.
+    # Short chunks are not in `droppable`: they were skipped because they
+    # cannot carry an instruction, not because there was no room for them.
+    droppable = verdict.droppable
+    if not droppable:
         return outcome
 
-    kept = [hit for index, hit in enumerate(outcome.hits) if index not in verdict.attacked]
-    dropped = [hit for index, hit in enumerate(outcome.hits) if index in verdict.attacked]
+    kept = [hit for index, hit in enumerate(outcome.hits) if index not in droppable]
+    dropped = [hit for index, hit in enumerate(outcome.hits) if index in droppable]
     logger.warning(
-        "Dropped %d retrieved recipe(s) flagged as prompt injection for user %s: %s",
+        "Dropped %d retrieved recipe(s) for user %s (%d flagged, %d beyond the "
+        "shield's per-call cap): %s",
         len(dropped),
         user_id,
+        len(verdict.attacked),
+        len(verdict.unexamined),
         ", ".join(hit.document_id for hit in dropped),
     )
     return SearchOutcome(

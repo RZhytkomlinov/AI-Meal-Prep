@@ -294,6 +294,14 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   model has already written. `agent/tools/recipe_search.py` therefore shields
   every hit between retrieval and `format_outcome`, and **drops** a flagged
   recipe: a retrieval short one recipe is a worse answer, one that fails is no
+  answer - and so is one the shield had no *room* to look at, because one call
+  covers at most `content_safety.max_documents` chunks while the **model**
+  chooses `top_k`. `max_documents` is therefore set to that schema's ceiling
+  (10) and `DocumentVerdict` reports what the cap cut as `unexamined`: a caller
+  reading "not in `attacked`" as "cleared" would have let the model decide how
+  much of its own context went unshielded, which is the one thing the rest of
+  that file is careful never to allow. Short chunks are *not* unexamined - they
+  were skipped because they cannot carry an instruction, which is a different
   answer. Three things are easy to get wrong. **Prompt Shields has no method in
   `azure-ai-contentsafety` 1.0.0** - it arrived in the REST API at api-version
   `2024-09-01` - so it is called through the client's own `send_request` with a
@@ -304,7 +312,10 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   And **the user prompt is not re-sent with the documents**: it has its own
   check at the edge of the request, and sending it again would spend a record
   to re-answer a settled question and make a tool call fail for something the
-  handler already allowed.
+  handler already allowed. Either field is **omitted when empty** rather than
+  sent blank: a service that validated `userPrompt` as non-empty would answer
+  400, which the retrieval path catches and turns into "returning unshielded
+  hits" - on every search, indistinguishably from an outage.
 - **Each safety surface fails differently, on purpose.** In a request a service
   failure is a **503**: failing open would mean an attacker who can exhaust
   F0's 5,000 records a month can also switch the screen off, and that is cheap
@@ -317,6 +328,22 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   case that is deliberately open: a screen nobody provisioned is not a screen
   somebody disabled. `SafetyVerdict.checked` is what tells those two apart, and
   a caller that ignores it reports "nobody looked" as "safe".
+- **Two records a request is more than F0 can carry at the rate limit this
+  repository sets.** Screening one agent request costs two of F0's 5,000
+  monthly text records - moderation and a shield are separate calls and the API
+  offers no way to combine them - so `rate_limit.expensive_requests` at 10 per
+  five minutes permits 2,880 requests a day from one user, or 5,760 records.
+  One person, inside the published limit, exhausts the month in a day, after
+  which every agent route answers 503, because this surface fails closed.
+  **The rate limit is the lever, not the screen**: roughly 80 requests a day
+  per user is break-even, real demo traffic is a fraction of that, and the
+  alternatives are worse - failing open hands the off switch to anyone who can
+  spend 5,000 records, and blanking the endpoint removes the screen outright.
+  S0 is $0.75 per 1,000 records if it ever needs to stop being a consideration.
+  Moderation also reads only the **first `max_chars`** of a document, so a long
+  multi-recipe upload is screened on its opening 10,000 characters; that is
+  accepted for the same budget, and written down in `check_text` rather than
+  left to be discovered.
 - Timestamps use `models.base.utcnow()`, which compiles per dialect, so the
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
@@ -656,7 +683,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 575 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 579 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

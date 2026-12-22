@@ -231,8 +231,11 @@ class ContentSafetySettings(BaseSettings):
 
     The numbers are F0's shape, not padding. F0 allows 5,000 text records a
     month and 1,000 a minute, a record being 1,000 characters, so the point of
-    ``max_documents`` and ``min_document_chars`` is to keep one retrieval from
-    spending ten records to shield ten one-line ingredient chunks.
+    ``min_document_chars`` is to keep one retrieval from spending a record per
+    one-line ingredient chunk. Note that screening one agent request spends two
+    records, which at the deployed ``RATE_LIMIT_EXPENSIVE_REQUESTS`` lets a
+    single user outrun the monthly allowance in a day - ``safety.py`` has the
+    arithmetic and says which lever gives.
     """
 
     model_config = SettingsConfigDict(**_COMMON, env_prefix="CONTENT_SAFETY_")
@@ -247,10 +250,13 @@ class ContentSafetySettings(BaseSettings):
     # characters; a record is 1,000, so a long document is deliberately
     # truncated rather than split into ten records.
     max_chars: int = 10_000
-    # How many retrieved chunks one shield call covers. The retriever returns
-    # at most `top_k` after collapsing per recipe, so this is a ceiling on the
-    # cost of a single search, not a limit anyone should hit.
-    max_documents: int = 5
+    # How many retrieved chunks one shield call covers. Set to the largest
+    # `top_k` that `RecipeSearchInput` allows (10), because the *model* picks
+    # `top_k` - at 5 it chose how much of its own context went unshielded. It
+    # is a hard net rather than an expectation now: whatever it cuts is
+    # reported as unexamined and dropped from the retrieval, not passed along
+    # as clean.
+    max_documents: int = 10
     # A chunk shorter than this cannot carry an instruction, and shielding it
     # would spend a record to say so.
     min_document_chars: int = 40
