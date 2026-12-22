@@ -46,7 +46,9 @@ async def main(settings: Settings) -> None:
     # Search and Blob (via the queue), database, queue and OCR. No Cosmos,
     # graph, auth or in-process worker. OCR is where a photo upload is read,
     # and it is the worker's job alone - never a request's.
-    external = await ExternalServices.create(settings, only={"database", "queue", "search", "ocr"})
+    external = await ExternalServices.create(
+        settings, only={"database", "queue", "search", "ocr", "safety"}
+    )
     if external.database is None or external.ingestion_queue is None:
         await external.aclose()
         raise SystemExit("The worker needs Azure SQL and a configured ingestion queue")
@@ -59,6 +61,7 @@ async def main(settings: Settings) -> None:
         embedder=external.embedder,
         extractor=external.extractor,
         ocr=external.ocr,
+        safety=external.safety,
     )
 
     loop = asyncio.get_running_loop()

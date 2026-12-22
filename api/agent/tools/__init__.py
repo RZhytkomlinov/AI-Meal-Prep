@@ -12,8 +12,15 @@ from config.settings import Settings
 from mcp_client.client import get_mcp_tools as _get_mcp_tools
 from observability.logger import logger
 from rags.retriever import RecipeRetriever
+from safety import ContentSafety
 
-__all__ = ["build_tools", "get_mcp_tools_for_user", "retriever_from_config", "user_id_from"]
+__all__ = [
+    "build_tools",
+    "get_mcp_tools_for_user",
+    "retriever_from_config",
+    "safety_from_config",
+    "user_id_from",
+]
 
 
 async def get_mcp_tools_for_user(
@@ -31,6 +38,13 @@ def retriever_from_config(config: Mapping[str, Any]) -> RecipeRetriever | None:
     the human review step.
     """
     return (config.get("configurable") or {}).get("retriever")
+
+
+def safety_from_config(config: Mapping[str, Any]) -> ContentSafety | None:
+    """Pull Content Safety out of the run config, for the same reason the
+    retriever travels there: it holds a live SDK client, and graph state is
+    checkpointed as JSON."""
+    return (config.get("configurable") or {}).get("safety")
 
 
 def user_id_from(state: Mapping[str, Any], config: Mapping[str, Any]) -> str:
@@ -52,6 +66,7 @@ async def build_tools(
     allergies: list[str],
     retriever: RecipeRetriever | None,
     include_public: bool = False,
+    safety: ContentSafety | None = None,
 ) -> list[BaseTool]:
     """The generator's toolset: recipe search plus the MCP tool servers.
 
@@ -72,6 +87,10 @@ async def build_tools(
                 # reach another user's uploaded text.
                 exclude_allergens=list(allergies),
                 include_public=include_public,
+                # Retrieved recipe text is untrusted text reaching the model.
+                # Shielded between retrieval and the prompt; see the module
+                # docstring in agent/tools/recipe_search.py.
+                safety=safety,
             )
         )
     else:

@@ -220,6 +220,61 @@ class DocumentIntelligenceSettings(BaseSettings):
         return bool(self.key)
 
 
+class ContentSafetySettings(BaseSettings):
+    """Azure AI Content Safety: moderation, and Prompt Shields for injection.
+
+    Blank endpoint means both are off and no network call is made, which is
+    what tests, ``docker compose`` and ``uvicorn --reload`` get. That is the
+    one failure mode here that is deliberately open: a screen nobody has
+    provisioned is not a screen somebody disabled. Once it *is* configured, a
+    service failure is an error rather than a pass - see ``safety.py``.
+
+    The numbers are F0's shape, not padding. F0 allows 5,000 text records a
+    month and 1,000 a minute, a record being 1,000 characters, so the point of
+    ``min_document_chars`` is to keep one retrieval from spending a record per
+    one-line ingredient chunk. Note that screening one agent request spends two
+    records, which at the deployed ``RATE_LIMIT_EXPENSIVE_REQUESTS`` lets a
+    single user outrun the monthly allowance in a day - ``safety.py`` has the
+    arithmetic and says which lever gives.
+    """
+
+    model_config = SettingsConfigDict(**_COMMON, env_prefix="CONTENT_SAFETY_")
+
+    endpoint: str = ""
+    key: str = ""
+    # Severity runs 0-6 in steps of 2 on the four-level scale the API returns
+    # by default. 4 is "high": 2 catches a recipe for a cocktail, which is not
+    # what this is for.
+    severity_threshold: int = 4
+    # One call's budget. The service's documented limits are 10K characters for
+    # a user prompt and 10K *in total* across the documents array - a total, not
+    # a per-document cap, which is the easy mistake. A record is 1,000
+    # characters, so a long document is deliberately truncated rather than split
+    # into ten records.
+    max_chars: int = 10_000
+    # How many retrieved chunks one shield call covers. **Five is the API's
+    # own ceiling** - it "analyzes a userPrompt and up to five documents" - so
+    # this cannot be raised to match `RecipeSearchInput.top_k`'s 10 however
+    # much one would like it to: a sixth document makes the request a 400, and
+    # a 400 is a whole retrieval returned unshielded. `safety.py` clamps to
+    # `SHIELD_MAX_DOCUMENTS` whatever is configured here, and what does not fit
+    # one call is reported as unexamined and dropped from the retrieval rather
+    # than passed along as clean.
+    max_documents: int = 5
+    # A chunk shorter than this cannot carry an instruction, and shielding it
+    # would spend a record to say so.
+    min_document_chars: int = 40
+    timeout_seconds: float = 10.0
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.endpoint.strip())
+
+    @property
+    def uses_key(self) -> bool:
+        return bool(self.key)
+
+
 class RateLimitSettings(BaseSettings):
     """Per-user request limits, keyed on the Entra object id.
 
@@ -377,6 +432,7 @@ class Settings(BaseSettings):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     rate_limit: RateLimitSettings = Field(default_factory=RateLimitSettings)
+    content_safety: ContentSafetySettings = Field(default_factory=ContentSafetySettings)
     azure_openai: AzureOpenAISettings = Field(default_factory=AzureOpenAISettings)
     document_intelligence: DocumentIntelligenceSettings = Field(
         default_factory=DocumentIntelligenceSettings

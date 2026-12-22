@@ -42,6 +42,7 @@ from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor, RecipeMetadata
 from rags.ocr import DocumentOcr, OcrNotPossible, OcrResult, OcrUnavailable
 from rags.parsers import NeedsOcr, ParsedDocument, ParseError, UnsupportedFileType, parse
+from safety import ContentSafety
 
 # Search rejects a batch over 1000 documents; vectors make them large, so the
 # batch is smaller than the hard cap.
@@ -53,6 +54,16 @@ _UNSAFE_KEY_CHARS = re.compile(r"[^A-Za-z0-9_\-=]")
 
 class EmptyDocument(ValueError):
     """Parsed successfully but yielded nothing worth indexing."""
+
+
+class UnsafeDocument(ValueError):
+    """Content Safety moderation flagged the text.
+
+    A ``ValueError``, so the worker already treats it as permanent: retrying
+    will not make the same bytes acceptable. The reason stored on the row is
+    deliberately coarse - the category and severity go to the log, because a
+    per-category message is a free oracle for editing a file until it passes.
+    """
 
 
 @dataclass(slots=True)
@@ -98,6 +109,7 @@ class RecipeIndexer:
         embedder: Embedder,
         extractor: MetadataExtractor,
         ocr: DocumentOcr | None = None,
+        safety: ContentSafety | None = None,
     ) -> None:
         self.search = search
         self.container = container
@@ -108,6 +120,10 @@ class RecipeIndexer:
         # which is tests, compose and a laptop. An image upload then fails its
         # own row rather than the process.
         self.ocr = ocr
+        # Likewise None without a Content Safety endpoint, and `ContentSafety`
+        # itself answers "safe, unchecked" when its client is absent - so there
+        # are two ways this is off and neither needs a branch at the call site.
+        self.safety = safety
 
     # --- blob ---------------------------------------------------------------
 
@@ -240,6 +256,23 @@ class RecipeIndexer:
                 ) from needs_ocr
             return ParsedDocument(text=result.text, page_count=result.page_count), result
 
+    async def _moderate(self, document_id: str, text: str) -> None:
+        """Raise ``UnsafeDocument`` if moderation flags the file's text.
+
+        A ``SafetyUnavailable`` is deliberately *not* caught: it is a
+        ``RuntimeError``, so the worker's transient branch abandons the message
+        and the document is tried again. Nothing is indexed in the meantime and
+        no user is blocked - which is the right failure for a background job,
+        and is why this surface does not share the request path's 503.
+        """
+        if self.safety is None:
+            return
+        verdict = await self.safety.check_text(text)
+        if verdict.safe:
+            return
+        logger.warning("Moderation flagged %s: %s", document_id, verdict.reason)
+        raise UnsafeDocument("This file was refused by content safety screening")
+
     async def index_document(
         self,
         *,
@@ -275,6 +308,17 @@ class RecipeIndexer:
             on_ocr_start=on_ocr_start,
             on_ocr_done=on_ocr_done,
         )
+
+        # Moderation goes here, after `_read_text` and before anything is
+        # chunked or embedded, for the same reason OCR sits where it does: the
+        # text is the text by now, whether it came out of a `.txt`, a PDF's
+        # layer or Document Intelligence. One call per document rather than one
+        # per chunk, which is what keeps this inside F0's 5,000 records a
+        # month. Prompt Shields is *not* applied here - an injection attempt
+        # that reaches the model is caught at retrieval, where the text and the
+        # prompt it will join are both in hand; moderating at ingest is about
+        # not storing abusive content in the first place.
+        await self._moderate(document_id, parsed.text)
 
         fallback_title = safe_blob_name(filename).rsplit(".", 1)[0].replace("_", " ").strip()
         recipes = chunk_file(

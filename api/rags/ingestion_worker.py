@@ -19,7 +19,7 @@ from observability.logger import get_logger
 from observability.request_metadata import UNSET, reset_request_metadata, set_request_metadata
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor
-from rags.indexer import EmptyDocument, RecipeIndexer
+from rags.indexer import EmptyDocument, RecipeIndexer, UnsafeDocument
 from rags.ingestion_queue import (
     IngestionMessage,
     QueueBackend,
@@ -27,6 +27,7 @@ from rags.ingestion_queue import (
 )
 from rags.ocr import DocumentOcr, OcrNotPossible, OcrUnavailable
 from rags.parsers import ParseError, UnsupportedFileType
+from safety import ContentSafety
 
 logger = get_logger("app.worker")
 
@@ -39,12 +40,19 @@ logger = get_logger("app.worker")
 # rather than the file being wrong - but retrying it three times would not
 # conjure the resource, so it is permanent too, and the message says which of
 # the two it is.
+# ``UnsafeDocument`` is likewise a ValueError and likewise named: the same
+# bytes will be refused by moderation every time, so a retry only spends
+# another record of the monthly allowance to reach the same answer.
+# ``SafetyUnavailable`` is deliberately absent - it is a RuntimeError, so it
+# lands in the transient branch and the message comes back, which is the right
+# answer for a background job: nothing is indexed and no user is blocked.
 PERMANENT_ERRORS = (
     UnsupportedFileType,
     ParseError,
     EmptyDocument,
     OcrNotPossible,
     OcrUnavailable,
+    UnsafeDocument,
     ValueError,
 )
 
@@ -60,6 +68,7 @@ class IngestionWorker:
         embedder: Embedder,
         extractor: MetadataExtractor,
         ocr: DocumentOcr | None = None,
+        safety: ContentSafety | None = None,
     ) -> None:
         self.queue = queue
         self.clients = clients
@@ -71,6 +80,7 @@ class IngestionWorker:
         # runs; an image upload fails its own row with a message naming the
         # missing endpoint.
         self.ocr = ocr
+        self.safety = safety
         # Built on first use: ``require_search`` raises if Search is not
         # configured, which should fail a message, not the worker's startup.
         self._indexer: RecipeIndexer | None = None
@@ -111,6 +121,7 @@ class IngestionWorker:
                 self.embedder,
                 self.extractor,
                 ocr=self.ocr,
+                safety=self.safety,
             )
         return self._indexer
 

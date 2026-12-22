@@ -18,7 +18,12 @@ def test_components_imply_their_dependencies():
         "search",
         "blob",
         "ocr",
+        # The worker moderates a document's text before indexing it.
+        "safety",
     }
+    # The recipe-search tool shields retrieved text before it reaches the
+    # model, so a process that runs the graph needs Content Safety too.
+    assert _resolve({"graph"}) == {"graph", "cosmos", "safety"}
     assert _resolve({"cosmos"}) == {"cosmos"}
     assert _resolve(()) == set()
 

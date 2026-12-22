@@ -26,7 +26,7 @@ from langchain_core.tools import BaseTool
 
 from agent.graph_schemas import WeekPlan
 from agent.state import MealPlanState, Preference
-from agent.tools import build_tools, retriever_from_config, user_id_from
+from agent.tools import build_tools, retriever_from_config, safety_from_config, user_id_from
 from config.llm import ModelFactory
 from config.settings import Settings
 from observability.logger import logger
@@ -179,6 +179,7 @@ async def _tools_for(
         user_id=user_id_from(state, config),
         allergies=list(state.get("allergies") or []),
         retriever=retriever_from_config(config),
+        safety=safety_from_config(config),
         # Set once by the router from the request body. Read here rather than
         # taken as a tool argument, so the model cannot widen the scope.
         include_public=bool(state.get("include_public_recipes")),

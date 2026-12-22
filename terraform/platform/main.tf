@@ -346,6 +346,41 @@ resource "azurerm_cognitive_account" "document_intelligence" {
   tags = local.tags
 }
 
+# --- Content Safety ---------------------------------------------------------
+#
+# Moderation on what a user types, and Prompt Shields on what comes back out of
+# the search index. The second is the one this application actually needs: an
+# uploaded recipe is untrusted text that reaches the model as retrieved
+# context, so a "method" section saying to ignore the allergy list is indirect
+# prompt injection, and the allergen guard downstream is deterministic but can
+# only check a plan the model has already written.
+#
+# F0 is free: 5,000 text records a month (a record is 1,000 characters) and
+# 1,000 a minute, which is why the code caps how many retrieved chunks one
+# search shields and skips chunks too short to carry an instruction. One F0
+# account per region per subscription, and West Europe has it - checked with
+# `az cognitiveservices account list-skus --kind ContentSafety`.
+#
+# Created rather than adopted, for the same reasons as Document Intelligence:
+# no model deployments, so no abuse guardrail to re-roll, and no soft-delete
+# on F0. An account with no calls bills nothing, so it stays applied.
+resource "azurerm_cognitive_account" "content_safety" {
+  name                = "cs-${local.base}"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  kind                = "ContentSafety"
+  sku_name            = var.content_safety_sku
+
+  # Keyless, and for the same reason as the OCR account: the regional endpoint
+  # names no resource, so a bearer token has nothing to be scoped to. With the
+  # subdomain the account answers at
+  # https://cs-<base>.cognitiveservices.azure.com.
+  custom_subdomain_name = "cs-${local.base}"
+  local_auth_enabled    = false
+
+  tags = local.tags
+}
+
 # --- Observability ----------------------------------------------------------
 
 resource "azurerm_log_analytics_workspace" "main" {
@@ -427,6 +462,15 @@ resource "azurerm_role_assignment" "document_intelligence" {
   principal_id         = var.developer_principal_id
 }
 
+# The developer runs the worker and the API locally against the live service.
+resource "azurerm_role_assignment" "content_safety" {
+  count = var.developer_principal_id != "" ? 1 : 0
+
+  scope                = azurerm_cognitive_account.content_safety.id
+  role_definition_name = "Cognitive Services User"
+  principal_id         = var.developer_principal_id
+}
+
 resource "azurerm_role_assignment" "openai" {
   scope                = azurerm_cognitive_account.openai.id
   role_definition_name = "Cognitive Services OpenAI User"
@@ -501,6 +545,16 @@ resource "azurerm_role_assignment" "app_document_intelligence" {
   # request must not block for twenty seconds or bill a page - but both
   # containers run under one identity, so the grant covers both.
   scope                = azurerm_cognitive_account.document_intelligence.id
+  role_definition_name = "Cognitive Services User"
+  principal_id         = local.app_identity_principal_id
+}
+
+resource "azurerm_role_assignment" "app_content_safety" {
+  count = local.app_identity_count
+
+  # Unlike OCR, both containers really do call this: the API screens what a
+  # user types and the worker moderates what they upload.
+  scope                = azurerm_cognitive_account.content_safety.id
   role_definition_name = "Cognitive Services User"
   principal_id         = local.app_identity_principal_id
 }

@@ -13,7 +13,7 @@ reach individual services through ``dependencies/`` (``get_database``,
 Always built: embedder, metadata extractor, rate limiter and JWKS client (all lazy
 or free). Everything
 else is chosen with ``only=``: ``cosmos``, ``search``, ``blob``, ``database``,
-``queue``, ``ocr``, ``graph``, ``worker``. A process asks for what it uses:
+``queue``, ``ocr``, ``safety``, ``graph``, ``worker``. A process asks for what it uses:
 the pantry server is ``only={"cosmos"}``, the eval CLI ``{"search", "blob"}``.
 Components imply what they depend on (``queue`` needs ``blob``, ``ocr`` needs
 ``blob`` for its result cache), so asking for the queue never silently yields
@@ -49,19 +49,25 @@ from rags.ingestion_queue import QueueBackend, create_queue_backend
 from rags.ingestion_worker import IngestionWorker
 from rags.ocr import DocumentOcr
 from rate_limiting import RateLimiter
+from safety import ContentSafety
 
 logger = get_logger("app.external")
 
-COMPONENTS = frozenset({"cosmos", "search", "blob", "database", "queue", "ocr", "graph", "worker"})
+COMPONENTS = frozenset(
+    {"cosmos", "search", "blob", "database", "queue", "ocr", "safety", "graph", "worker"}
+)
 
 # What a component cannot work without. Resolved transitively in ``create``.
 _IMPLIES: dict[str, frozenset[str]] = {
-    "graph": frozenset({"cosmos"}),
+    "graph": frozenset({"cosmos", "safety"}),
     "queue": frozenset({"blob"}),
     # OCR results are cached in the uploads container, keyed on the file's
     # content hash, so that a worker retry does not re-bill the same pages.
     "ocr": frozenset({"blob"}),
-    "worker": frozenset({"queue", "database", "search", "blob", "ocr"}),
+    # The guard node and the recipe-search tool both shield text, so a
+    # process that runs the graph needs it; so does the worker, which moderates
+    # an uploaded document before it is indexed.
+    "worker": frozenset({"queue", "database", "search", "blob", "ocr", "safety"}),
 }
 
 
@@ -93,6 +99,7 @@ class ExternalServices:
     graph: CompiledStateGraph | None = None
     agent_store: BaseStore | None = None
     ocr: DocumentOcr | None = None
+    safety: ContentSafety | None = None
     worker: IngestionWorker | None = None
     worker_task: asyncio.Task[None] | None = None
     _stack: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
@@ -112,6 +119,7 @@ class ExternalServices:
                 with_search="search" in wanted,
                 with_blob="blob" in wanted,
                 with_ocr="ocr" in wanted,
+                with_safety="safety" in wanted,
             )
             stack.push_async_callback(clients.aclose)
 
@@ -139,6 +147,8 @@ class ExternalServices:
                 external._build_database()
             if "ocr" in wanted:
                 external._build_ocr()
+            if "safety" in wanted:
+                external._build_safety()
             if "queue" in wanted:
                 await external._build_queue()
             if "worker" in wanted:
@@ -177,6 +187,17 @@ class ExternalServices:
         )
         # The client is closed by AzureClients.aclose, which owns it.
 
+    def _build_safety(self) -> None:
+        # Always constructed when asked for, configured or not: `ContentSafety`
+        # answers "safe, unchecked" without a client, so callers never carry an
+        # `if safety is not None`. The decision is made here, once.
+        self.safety = ContentSafety(
+            self.settings.content_safety, self.clients.content_safety_client
+        )
+        if not self.safety.enabled:
+            logger.info("Content Safety not configured; moderation and prompt shields are off")
+        # The client is closed by AzureClients.aclose, which owns it.
+
     async def _build_queue(self) -> None:
         # Queues live on the storage account, so no Blob config means no queue.
         # Upload returns a clear error rather than failing startup.
@@ -211,6 +232,7 @@ class ExternalServices:
             embedder=self.embedder,
             extractor=self.extractor,
             ocr=self.ocr,
+            safety=self.safety,
         )
         self.worker_task = asyncio.create_task(self.worker.run())
         self._stack.push_async_callback(self._stop_worker)

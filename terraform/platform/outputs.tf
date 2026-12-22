@@ -46,6 +46,14 @@ output "document_intelligence_endpoint" {
   value       = azurerm_cognitive_account.document_intelligence.endpoint
 }
 
+output "content_safety_endpoint" {
+  description = <<-EOT
+    The Content Safety endpoint, in its custom-subdomain form, for the same
+    reason as the OCR one: the regional form answers only to a key.
+  EOT
+  value       = azurerm_cognitive_account.content_safety.endpoint
+}
+
 output "applicationinsights_connection_string" {
   value     = azurerm_application_insights.main.connection_string
   sensitive = true
@@ -82,6 +90,8 @@ output "env_file_fragment" {
 
     DOCUMENT_INTELLIGENCE_ENDPOINT=${azurerm_cognitive_account.document_intelligence.endpoint}
     DOCUMENT_INTELLIGENCE_KEY=
+    CONTENT_SAFETY_ENDPOINT=${azurerm_cognitive_account.content_safety.endpoint}
+    CONTENT_SAFETY_KEY=
   EOT
 }
 
