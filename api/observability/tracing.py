@@ -56,6 +56,7 @@ from opentelemetry.sdk.trace import TracerProvider
 
 from config.settings import Settings
 from observability.logger import get_logger
+from prompts import versions
 
 logger = get_logger()
 
@@ -119,6 +120,12 @@ def trace_metadata(*, user_id: str, session_id: str, request_id: str = "") -> di
     API, which returns no observation metadata at all - treat it as something
     to read in the UI, not to filter on.
 
+    ``prompt_versions`` names the version of every prompt this process would
+    send. It is the other half of the eval harness: the report says a number,
+    the trace says which text produced it, and a prompt edited without a
+    version bump fails `test_prompts.py` rather than quietly detaching the
+    two.
+
     ``thread_id`` is deliberately absent: ``ensure_config`` copies it out of
     ``configurable`` only when metadata does not already carry it, and the
     SDK needs it there to group a run with its resume.
@@ -127,6 +134,10 @@ def trace_metadata(*, user_id: str, session_id: str, request_id: str = "") -> di
         "langfuse_user_id": user_id,
         "langfuse_session_id": session_id,
         "langfuse_tags": ["agent", "meal-plan"],
+        # Which prompts produced this run. A trace is the only place the two
+        # can be seen together, and without it a score that moved between two
+        # eval runs cannot be told apart from a prompt that was edited.
+        "prompt_versions": versions(),
     }
     if request_id:
         metadata["request_id"] = request_id

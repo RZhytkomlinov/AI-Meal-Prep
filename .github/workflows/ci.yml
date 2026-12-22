@@ -5,10 +5,17 @@
 # API_ENV_FILE at a path that does not exist so no .env can leak into a run.
 # That is what makes this workflow safe to run on a pull request.
 #
-# Build, deploy and the retrieval eval gate are deliberately not here yet. The
-# eval gate needs the ephemeral Azure AI Search layer running, which bills by the
-# hour, so it cannot hang off every push - it belongs on a schedule or a manual
-# dispatch, with an OIDC federated credential, once Phase 4 deploys something.
+# The *agent* eval does run here, as its own job. It needs nothing live: the
+# model is scripted and the MCP URLs are blanked, so it measures the graph - the
+# guard, the routing and the retry budget - against the plans a model could
+# return. Its headline metric is the allergen violation rate and the only
+# acceptable value is zero, which is why it gates a merge rather than being a
+# report somebody remembers to read.
+#
+# The *retrieval* eval still is not here. It needs the ephemeral Azure AI Search
+# layer running, which bills by the hour, so it cannot hang off every push - it
+# belongs on a schedule or a manual dispatch with an OIDC federated credential.
+# Build and deploy live in deploy.yml, on workflow_dispatch.
 name: CI
 
 on:
@@ -74,3 +81,22 @@ jobs:
       # Nothing carries the integration marker today. Deselected anyway, so the
       # first test that needs live Azure cannot turn this job red by existing.
       - run: uv run pytest -m "not integration"
+
+  agent-eval:
+    name: Agent eval
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: api/uv.lock
+      - run: uv sync --frozen
+      # Exits non-zero if the allergen violation rate is anything but zero, or
+      # if a scenario ends in a state it must not. The same property is pinned
+      # in tests/test_agent_eval.py; this job is what puts the numbers, and the
+      # prompt versions that produced them, in the run's own log.
+      - run: uv run python -m evals.run_agent_eval --out evals/agent_results.md
+      - name: The report
+        if: always()
+        run: cat evals/agent_results.md >> "$GITHUB_STEP_SUMMARY"

@@ -5,9 +5,9 @@ Phases 0 to 2, 4 and 5 are complete - all three Terraform layers are applied,
 the deployment has been stood up by its own pipeline and then *used*, CI runs,
 the logs are structured, requests are rate-limited per user, and a photo of a
 recipe is read by the deployed worker and retrievable with its allergens.
-Phase 3 is most of the way: tracing and Content Safety are in, versioned
-prompts and offline agent evals are not. So the phases have interleaved rather
-than running in order. Each bullet below says where it stands; `CLAUDE.md`
+**Phase 3 closed on 2026-12-22** with versioned prompts and the offline agent
+eval, so all six phases are complete. They interleaved rather than running in
+order. Each bullet below says where it stands; `CLAUDE.md`
 carries the operational detail, and `docs/progress.md` is the pull-request by
 pull-request record a cold session should read first.
 
@@ -111,7 +111,7 @@ pull-request record a cold session should read first.
   review path with `interrupt()` stubbed, ingredient extraction and pantry
   matching, and MCP identity on both the client and the server side.
 
-## Phase 3 - quality, safety, observability (tracing and safety done)
+## Phase 3 - quality, safety, observability (done 2026-12-22)
 
 - ~~Chat and embedding deployments, keyless.~~ **Done**, though not in a
   Foundry project: they are on a classic `kind: OpenAI` account, which cannot
@@ -167,14 +167,53 @@ pull-request record a cold session should read first.
   Still outstanding, and deliberately so: the *structural* half - rendering
   retrieved chunks in a delimited data block rather than inline in the prompt.
   That is a prompt change, and prompts are the next item.
-- Offline evals with `azure-ai-evaluation`: groundedness, relevance, and
+- ~~Offline evals with `azure-ai-evaluation`: groundedness, relevance, and
   custom evaluators for allergen-violation rate (must be zero), constraint
-  adherence, JSON validity, cost and latency. Not started. The *retrieval*
-  harness is separate, is finished and has been run - `api/evals/results.md`.
-  Both need the `search/` layer up, which is why the gate runs on a schedule
-  rather than on every push.
-- Prompts versioned as files under `prompts/` and loaded by name. Not started;
-  they are still literals in `agent/nodes/generate.py` and `evaluate.py`.
+  adherence, JSON validity, cost and latency.~~ **Done 2026-12-22** (#22), and
+  built differently from what this bullet described. Two of its assumptions
+  were wrong.
+
+  It assumed the eval would need the live model and therefore the `search/`
+  layer and a schedule. It does not, because **the model is the adversary
+  here, not the subject**. "A plan containing an allergen never reaches the
+  user" is a claim about the graph - the guard, the routing, the retry budget -
+  and a real model cannot be asked to return a satay dinner for somebody
+  allergic to peanuts on demand, which is the only case the guard exists for.
+  So the scenarios script the model and the harness runs the real compiled
+  graph against the plans a model *could* return. That costs nothing, takes a
+  second, needs no Azure and no credential, and therefore **gates every push**
+  rather than running on a schedule - which is the opposite of what this plan
+  expected and a strictly better outcome.
+
+  It also assumed `azure-ai-evaluation`. Groundedness and relevance are
+  model-graded metrics and the thing being measured here is deterministic, so
+  the dependency would have bought a judge nobody needs and a bill. The
+  headline metric is computed with `rags.allergens` - the same taxonomy the
+  guard uses, which is a circularity worth naming: it measures that the graph
+  enforces what the taxonomy knows, not that the taxonomy is right. That is
+  `tests/test_allergens.py`'s job, and the two lookalike scenarios (coconut
+  against tree nut, buckwheat against gluten) are what stop a taxonomy that
+  blocks everything from scoring perfectly.
+
+  What it is scored through is the third decision: `routers/agent._to_response`,
+  the router's own response mapping, rather than graph state. The question is
+  what reached the user, and a guard that rejects a plan and then returns it
+  anyway passes every assertion written one level further in.
+
+  The *retrieval* harness remains separate and does need the `search/` layer -
+  `api/evals/results.md`.
+- ~~Prompts versioned as files under `prompts/` and loaded by name.~~
+  **Done 2026-12-22** (#22), as a registry rather than files: a `Prompt` with
+  a name, a version and its template, read at the import root so
+  `rags/extraction.py` can use it without `rags` importing `agent`. Files were
+  the plan, and reading them inside the container would have reintroduced the
+  working-directory dependency that `models/schema_version.py` exists to
+  avoid. The version is a date and a counter rather than a hash, because a
+  hash changes when a typo is fixed and cannot be referred to in a sentence;
+  a digest held beside it in the suite is what makes an unversioned edit fail.
+  The versions ride on every Langfuse trace and print in the eval report,
+  which is the whole point - a score is only useful if you can say what
+  produced it.
 
 ## Phase 4 - Ship it (done 2026-12-22)
 

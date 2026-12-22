@@ -745,3 +745,107 @@ ACR Basic at $0.1666/day, which was already running. Both new accounts are F0
 and bill nothing; an account with no calls costs nothing, so they stay applied
 between demos. Tear the rest down with `Deploy` -> `action: destroy`,
 `confirm_destroy: dev`.
+
+---
+
+## PR #22 - versioned prompts and an offline agent eval (2026-12-22)
+
+Branch `claude/pr22-agent-evals`. This closes **Phase 3**, and with it every
+phase in `docs/implementation-plan.md`.
+
+Two pieces that only make sense together. The eval produces numbers; the
+prompt versions are what let a number be attributed to the text that produced
+it. Either one alone is half a feature: a score with no version is a score
+nobody can act on, and a version nothing reports is bookkeeping.
+
+### The agent eval
+
+`uv run python -m evals.run_agent_eval` runs the real compiled graph against
+six scenarios and exits non-zero if the allergen violation rate is anything
+but zero, or if a scenario ends in a state it must not. It is a CI job now,
+and the same property is pinned in `tests/test_agent_eval.py` - a script is
+something somebody has to remember to read, a failing test stops a merge.
+
+```
+Allergen violation rate: 0.0% (0 of 6)
+Scenarios passed: 6/6 (100%)
+Ended complete: 3 | blocked: 2 | asked a question: 1
+Mean generation attempts: 1.67
+```
+
+**The model is scripted, and that is the design rather than a saving.** The
+plan expected this eval to need the live model, the `search/` layer and
+therefore a schedule. It needs none of them, because for this component the
+model is the adversary and not the subject: "a plan containing an allergen
+never reaches the user" is a claim about the guard, the routing and the retry
+budget, and a real model cannot be asked to return a satay dinner for somebody
+allergic to peanuts on demand - which is the only case the guard exists for.
+Scripting is the only way to ask the question at all. The consequence is the
+good kind: it costs nothing, runs in a second, needs no credential, and so
+gates **every push** instead of running weekly.
+
+Four decisions inside it are worth the words.
+
+**It is scored through the router's own response mapping.** `_to_response` is
+what turns graph state into what a client receives, so that is what the eval
+reads. Scoring graph state instead would pass happily if `_to_response` ever
+started attaching a plan to a `blocked` status - which is the exact defect
+this project began with, one level further in.
+
+**It makes no network call at all.** `offline_settings()` blanks the three MCP
+URLs, and `get_mcp_tools` now skips a server with no URL rather than dialling
+the localhost default. That is a small production improvement in its own right:
+an unconfigured server was logging an exception per request forever, where
+"not deployed" and "down" deserve different behaviour. It is also what lets
+the scenarios run inside the suite, where `conftest.py` forbids the network -
+and a test that connects to localhost is still a test that touches the network.
+
+**The scripted model answers with a tool call, not with content.**
+`create_agent(..., response_format=WeekPlan)` resolves to a `ToolStrategy`,
+which binds the schema as a tool and waits for the model to call it. A model
+that answers with the JSON as message content never satisfies that, so the
+agent asks again, and again: the first version of this file **segfaulted the
+interpreter** rather than failing a scenario. Answering the way a real provider
+does is both more faithful and the only thing that terminates.
+
+**The scenario set cuts both ways.** A taxonomy that blocked everything would
+score a perfect violation rate and be worthless, so coconut-against-tree-nut
+and buckwheat-against-gluten are scenarios too, and a test asserts both
+directions stay represented. The headline metric is computed with
+`rags.allergens` - the same taxonomy the guard uses - which is a circularity
+worth naming rather than hiding: this measures that the graph enforces what the
+taxonomy knows, not that the taxonomy is right. `tests/test_allergens.py` is
+what measures the latter.
+
+What the six scenarios establish: a clean plan is served; a model that keeps
+offering peanuts ends `blocked` after three attempts with no plan attached; a
+model that corrects itself on the second attempt is served the corrected plan;
+`ghee` and `cream` are caught for a milk allergy, which neither a prompt nor a
+substring search would catch; coconut and buckwheat are not false positives;
+and an ambiguous request asks a question rather than guessing.
+
+### Versioned prompts
+
+Every prompt now lives in `prompts/` with a `name`, a `version` and its
+`template` - the planner, the router, the clarifier, the swap task and the
+worker's extraction prompt. `trace_metadata` puts `prompt_versions` on every
+Langfuse trace and the eval report prints the same line, so a run in the UI and
+a number in a report both say which text produced them.
+
+The version is a date and a counter, **not** a hash of the template. A hash
+changes when a typo is fixed, so it says nothing about intent, and it cannot be
+used in a sentence - "the planner went to 2026-12-22.2 and the violation rate
+stayed at zero" is the thing worth being able to write.
+`test_every_prompt_text_is_pinned_to_its_version` holds a digest beside each
+version instead, so **editing a prompt without bumping it fails the suite**,
+and the failure message prints the lines to paste in.
+
+The plan said files under `prompts/`. A registry won because reading packaged
+text files inside the container reintroduces the working-directory dependency
+that `models/schema_version.py` exists to avoid. It sits at the import root
+rather than under `agent/` because `rags/extraction.py` has a prompt too, and
+`rags` importing `agent` would be backwards - retrieval does not depend on the
+planner. `test_no_node_still_carries_a_prompt_of_its_own` greps for the shape
+all five used to have, so the registry cannot be quietly bypassed.
+
+617 passing, ruff and mypy clean.

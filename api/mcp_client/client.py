@@ -81,6 +81,15 @@ async def get_mcp_tools(
     for name in server_names:
         if name not in SERVER_NAMES:
             raise ValueError(f"Unknown MCP server {name!r}; expected one of {SERVER_NAMES}")
+        if not getattr(settings.mcp, f"{name}_url", ""):
+            # A server with no URL is a server that was not deployed, which is
+            # not the same thing as one that is down: there is nothing to
+            # connect to, so connecting would log an exception per request
+            # forever. It also lets the offline agent eval run with no network
+            # at all - the defaults point at localhost, and a test that
+            # connects to localhost is still a test that touches the network.
+            logger.debug("MCP server %r has no URL configured; skipping it", name)
+            continue
         try:
             tools.extend(await client.get_tools(server_name=name))
         except Exception:

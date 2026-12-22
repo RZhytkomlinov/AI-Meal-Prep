@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, field_validator
 from config.llm import ModelFactory
 from config.settings import Settings
 from observability.logger import logger
+from prompts import EXTRACTION
 from rags.allergens import CANONICAL_ALLERGENS, detect_allergens, normalise_allergen
 from rags.chunking import ParsedRecipe
 
@@ -90,22 +91,6 @@ class RecipeMetadata(BaseModel):
         return value.strip().lower() or None if value else None
 
 
-_PROMPT = """You are tagging a recipe for a search index. Use only what the \
-recipe says - do not invent details.
-
-Recipe title: {title}
-
-Ingredients:
-{ingredients}
-
-Method (truncated):
-{steps}
-
-Return structured metadata. Leave a field null or empty when the recipe does \
-not support an answer. For diet_tags and meal_types use only the listed \
-values."""
-
-
 def _truncate(text: str, limit: int = 1500) -> str:
     """Keep the prompt bounded. The first part of a method is enough to judge
     cuisine and meal type, and a 40-page PDF must not become one giant call."""
@@ -161,7 +146,7 @@ class MetadataExtractor:
 
         try:
             inferred: RecipeMetadata = await self.llm.ainvoke(
-                _PROMPT.format(
+                EXTRACTION.format(
                     title=recipe.title or "(unknown)",
                     ingredients="\n".join(recipe.ingredients) or "(none listed)",
                     steps=_truncate(recipe.steps or recipe.full_text),
