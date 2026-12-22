@@ -664,9 +664,70 @@ has not changed.
   carries on rather than taking the process down. The distro also
   auto-instruments FastAPI and httpx, which is the OpenTelemetry groundwork
   the tracing decision below will build on whichever way it goes.
-- No *LLM* tracing - no spans per graph node, no tokens or cost per run. With
-  CI and logs in place it is the largest remaining gap, and the
-  Foundry-versus-Langfuse question is still open - `docs/implementation-plan.md`
+- **LLM tracing is Langfuse, and its TracerProvider is deliberately its own.**
+  This is the one thing to understand before touching
+  `observability/tracing.py`. The Langfuse SDK (5.3.0) is built on
+  OpenTelemetry and by default attaches its span processor to the *global*
+  provider - which `configure_azure_monitor` has already claimed, with
+  FastAPI, httpx and SQLAlchemy auto-instrumentation hanging off it. Sharing
+  it fails in both directions at once: every HTTP and database span in the
+  process reaches Langfuse, where **each one is a billable observation**, and
+  every Langfuse span reaches Application Insights, where none of them
+  belong. So the client is constructed with `tracer_provider=TracerProvider()`
+  and that provider is never registered globally.
+  `test_langfuse_never_touches_the_global_tracer_provider` is the regression
+  test, and the smoke run confirmed it against the live SDK rather than only
+  against the docs.
+  The documented cost is parent-child relationships: isolated providers still
+  share OTel *context*, so a span whose parent lives in the other provider can
+  appear orphaned. That is accepted, because the join between the two systems
+  is identity on the observation, not the span tree: `trace_metadata` sets
+  `langfuse_user_id` and `langfuse_session_id`, which come back as queryable
+  `userId` and `sessionId`.
+  **Do not pin the trace id to the request id.** `CallbackHandler` accepts
+  `trace_context={"trace_id": ...}` and it is the obvious thing to reach for,
+  but the SDK *already* groups a run with the `interrupt()` resume that
+  finishes it, keyed on `metadata["thread_id"]` - which `ensure_config` copies
+  out of `configurable`, and only when metadata does not already hold that
+  key. A run and its resume arrive on two different requests with two
+  different request ids, so seeding the trace id from the request id would
+  split them and break the human-in-the-loop view. An earlier draft of this
+  work did exactly that in its notes while not wiring it at all, which is how
+  it was caught.
+  The request id is attached as plain trace metadata instead. Be aware that
+  **Langfuse v4's public API returns no observation metadata**: the list
+  endpoint omits the field and the single-observation endpoints answer 404 and
+  410, so the request id is readable in the UI but not queryable - which means
+  a log line cannot be used to search Langfuse. **The join therefore runs the
+  other way**: `_log_trace` writes Langfuse's own `last_trace_id` into the
+  request's log line, next to the `request_id` already there, so App Insights
+  gives a trace id to open directly rather than something to search for. It is
+  in a `finally`, because a failed run is the one most worth opening. Reading
+  `last_trace_id` is only safe because the handler is built per run; on a
+  shared one it would race between requests. The three queryable fields are
+  `userId` (the Entra `sub`), `sessionId` (the thread id) and `traceId`.
+  It is off without `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`, so tests,
+  compose and `uvicorn --reload` need no account and touch no network, and a
+  failed setup logs and carries on. The handler is attached in `_run_config`
+  in `routers/agent.py`, the single place a run config is built, which is why
+  run, resume and stream are all covered by one hook. Identity on a trace is
+  `user.sub`, the Entra subject, not the SQL row id.
+  **Langfuse Cloud is on v4, and its old read APIs are gone**: `GET
+  /api/public/traces` and `/api/public/observations` both answer **410**, and
+  `/api/public/v2/observations` is the one that works - worth knowing, because
+  a 410 reads like a broken integration when it is a retired endpoint.
+  The worker traces too: `rags/extraction.py` asks the model for recipe
+  metadata on every ingested document, so without `configure_tracing` in
+  `rags.worker` those were the one set of LLM calls with no cost attached.
+  Still to do: propagating context across the MCP hop so tool calls nest, and
+  giving the deployed app the secret - `terraform/app/` has no Langfuse
+  variable yet, so tracing is off in Azure. Note also that Langfuse could not
+  parse the model name off a fake chat model in testing; with
+  `AzureChatOpenAI` it reads it from the `model` argument, which
+  `config/llm.py` supplies only because the deployment happens to be named
+  `gpt-4o`.
+- Previously, no LLM tracing at all. The
+  Foundry-versus-Langfuse question was open - `docs/implementation-plan.md`
   says Foundry into App Insights, which a later decision reversed. The costs
   are lopsided, so this is a preference rather than a budget question:
   Langfuse Cloud is free on Hobby (50k units/month, 30-day retention) and $29
@@ -684,15 +745,16 @@ has not changed.
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
 - `origin` is the GitHub repo, **public**, and `main` is pushed and in sync.
-  Thirteen pull requests have merged: #1 settings injection and the
+  Fourteen pull requests have merged: #1 settings injection and the
   `ExternalServices` composition root, #2 both Terraform layers applied plus
   the eval numbers and Azure OpenAI auth, #3 mypy clean and the notes made
   true, #4 the retrieval scope taken off the model, #5 CI, #6 the Terraform
   layers renamed, #7 the notes made true again, #8 JSON logs and App
   Insights, #9 the Phase 5 plan, #10 the app layer and remote state, #11 the
   deploy identity and the platform apply, #12 the OIDC subject and the UI's
-  app registration, #13 the notes after #12. (#14, this one, records what the
-  first `app/` apply turned up.) Branch from a freshly fetched `origin/main`;
+  app registration, #13 the notes after #12, #14 what the first `app/` apply
+  turned up. (#15, this one, is Langfuse tracing on its own
+  `TracerProvider`.) Branch from a freshly fetched `origin/main`;
   merges are squashes, so see the convention above before stacking anything.
   Because the repository is public, nothing private belongs in it: the
   job-application notes live in `.claude/rules/personal/`, which is

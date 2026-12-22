@@ -229,6 +229,30 @@ class FoundrySettings(BaseSettings):
     enable_tracing: bool = False
 
 
+class LangfuseSettings(BaseSettings):
+    """Langfuse - LLM tracing: spans per graph node, tokens and cost per run.
+
+    Chosen over ``FoundrySettings.enable_tracing`` above, which is the
+    Application Insights path this plan originally named. Both are
+    OpenTelemetry, so they are not exclusive: Langfuse takes the LLM traces
+    while App Insights keeps request telemetry and logs.
+
+    All three blank means tracing is off, which is what tests, ``docker
+    compose`` and ``uvicorn --reload`` get. ``public_key`` is the Langfuse
+    project id; ``secret_key`` is a real secret.
+    """
+
+    model_config = SettingsConfigDict(**_COMMON, env_prefix="LANGFUSE_")
+
+    public_key: str = ""
+    secret_key: str = ""
+    base_url: str = "https://cloud.langfuse.com"
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.public_key.strip() and self.secret_key.strip())
+
+
 class ThirdPartySettings(BaseSettings):
     """Keys for services outside Azure, used by the MCP tool servers."""
 
@@ -276,6 +300,7 @@ class Settings(BaseSettings):
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     azure_openai: AzureOpenAISettings = Field(default_factory=AzureOpenAISettings)
     foundry: FoundrySettings = Field(default_factory=FoundrySettings)
+    langfuse: LangfuseSettings = Field(default_factory=LangfuseSettings)
     mcp: MCPSettings = Field(default_factory=MCPSettings)
     third_party: ThirdPartySettings = Field(default_factory=ThirdPartySettings)
 

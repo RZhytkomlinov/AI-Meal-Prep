@@ -43,6 +43,8 @@ from dependencies.recipe_deps import get_recipe_retriever
 from dependencies.service_deps import get_agent_context_repo
 from models.user import User
 from observability.logger import logger
+from observability.request_metadata import UNSET, current_request_id
+from observability.tracing import callback_handler, trace_metadata
 from rags.retriever import RecipeRetriever
 from schemas.agent import PendingReview, ResumeRequest, RunRequest, RunResponse
 from services.cosmos_service import AgentContextRepository
@@ -74,7 +76,7 @@ def _thread_id(user: User, session_id: str) -> str:
 
 
 def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> RunnableConfig:
-    return {
+    config: RunnableConfig = {
         "configurable": {
             "thread_id": _thread_id(user, session_id),
             "user_id": str(user.id),
@@ -85,6 +87,52 @@ def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> Runn
         # Each node is one model call at most; this bounds a runaway loop.
         "recursion_limit": 25,
     }
+
+    # LLM tracing, when Langfuse is configured. This is the only place a run
+    # config is built, so all three entry points - run, resume and stream -
+    # are covered by adding it here. The handler is per-run rather than a
+    # module-level singleton because `last_trace_id` on a shared handler is
+    # not safe across concurrent requests.
+    handler = callback_handler()
+    if handler is not None:
+        config["callbacks"] = [handler]
+        # `sub` is the Entra subject: the identity that survives a database
+        # rebuild, unlike the SQL row id, and the one an allergen incident
+        # would be traced back through.
+        request_id = current_request_id()
+        config["metadata"] = trace_metadata(
+            user_id=user.sub,
+            session_id=_thread_id(user, session_id),
+            # The join to Application Insights. UNSET is the "-" placeholder a
+            # line gets outside a request, which is not worth storing.
+            request_id="" if request_id == UNSET else request_id,
+        )
+
+    return config
+
+
+def _log_trace(config: RunnableConfig) -> None:
+    """Put Langfuse's trace id into this request's own log line.
+
+    This is the join, and it only works in this direction. Langfuse v4's API
+    returns no observation metadata, so the request id attached there is
+    readable in the UI but not queryable - searching Langfuse for an id out of
+    a log line is not something to build on. Carrying Langfuse's own trace id
+    into a structured log is: the line already holds ``request_id``, so the two
+    ids sit together and the jump is a lookup rather than a search.
+
+    ``last_trace_id`` is only safe to read because the handler is built per run
+    in ``_run_config``; on a shared handler it would race between requests.
+    """
+    callbacks = config.get("callbacks")
+    # `_run_config` always sets a list; the key is typed to allow a
+    # BaseCallbackManager too, which is not iterable.
+    if not isinstance(callbacks, list):
+        return
+    for handler in callbacks:
+        trace_id = getattr(handler, "last_trace_id", None)
+        if trace_id:
+            logger.info("Agent run traced", extra={"langfuse_trace_id": trace_id})
 
 
 async def _initial_state(
@@ -194,6 +242,8 @@ async def run_agent(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail="The planning run failed"
         ) from None
+    finally:
+        _log_trace(config)
 
     await _persist(user, result, context_repo)
     return _to_response(payload.session_id, result)
@@ -224,6 +274,8 @@ async def resume_agent(
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY, detail="Could not resume the run"
         ) from None
+    finally:
+        _log_trace(config)
 
     await _persist(user, result, context_repo)
     return _to_response(payload.session_id, result)
@@ -278,6 +330,8 @@ async def stream_agent(
                 "data": json.dumps({"detail": "The planning run failed"}),
             }
             return
+        finally:
+            _log_trace(config)
 
         snapshot = await graph.aget_state(config)
         result = dict(snapshot.values or final)

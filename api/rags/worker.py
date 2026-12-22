@@ -27,6 +27,7 @@ from config.settings import Settings, get_settings
 from external_services import ExternalServices
 from observability.logger import configure_logging
 from observability.telemetry import configure_telemetry
+from observability.tracing import configure_tracing, shutdown_tracing
 from rags.ingestion_worker import IngestionWorker
 
 
@@ -34,6 +35,10 @@ async def main(settings: Settings) -> None:
     """Standalone entry point: ``python -m rags.worker``."""
     configure_logging(settings)
     configure_telemetry(settings)
+    # The worker makes model calls of its own: `rags.extraction` asks the LLM
+    # for recipe metadata on every ingested document. Without this they are
+    # the one set of LLM calls with no trace, no token count and no cost.
+    configure_tracing(settings)
     if not settings.sql.configured:
         raise SystemExit("Azure SQL is not configured; the worker needs it for status rows")
 
@@ -63,6 +68,7 @@ async def main(settings: Settings) -> None:
         await worker.run()
     finally:
         await external.aclose()
+        await shutdown_tracing()
 
 
 if __name__ == "__main__":
