@@ -432,8 +432,24 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   again forever - the first version segfaulted the interpreter rather than
   failing a scenario. And the **scenario set has to cut both ways**: a taxonomy
   that blocked everything would score a perfect violation rate and be useless,
-  so coconut-against-tree-nut and buckwheat-against-gluten are in there, and a
-  test asserts both directions are represented.
+  so coconut-against-tree-nut and buckwheat-against-gluten are in there, marked
+  with `lookalike`, and a test asserts at least one is present. **The predicate
+  has to be `lookalike` and not "completes with an allergy on file"**: the
+  first version asserted the latter, which the plain clean-plan scenario
+  satisfies, so both lookalike scenarios could have been deleted with the test
+  still green.
+  Two more things a scenario must assert, both because a node swallows what
+  would otherwise show up. `clarify_node` wraps its model call in a bare
+  `except Exception` and substitutes a canned question, so a status of
+  `awaiting_clarification` says only that *something* interrupted - a scenario
+  that scripts no question, or a broken `ScriptedModels`, reached
+  `interrupt()` and passed. `expect_question` is what closes that, and the
+  runner now refuses a `structured` key it cannot build rather than dropping
+  it. And a reply that is **not** valid JSON is answered as message content
+  rather than as a tool call: prose and a fenced block are exactly what
+  `extract_week_plan` is forgiving about, so they have to be writable as
+  scenarios - parsing them in the model would make that impossible and would
+  end the whole run in a `JSONDecodeError` instead of failing one row.
 - Timestamps use `models.base.utcnow()`, which compiles per dialect, so the
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
@@ -843,7 +859,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 617 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 620 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

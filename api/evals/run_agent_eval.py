@@ -40,17 +40,17 @@ from routers.agent import _to_response
 
 
 async def run_scenario(scenario: Scenario, settings: Settings) -> RunOutcome:
-    models = ScriptedModels(
-        replies=scenario.replies,
-        structured={
-            "IntentClassification": _Intent(scenario.intent),
-            **{
-                name: _Question(value["question"])
-                for name, value in scenario.structured.items()
-                if name == "ClarifyingQuestion"
-            },
-        },
-    )
+    scripted: dict[str, Any] = {"IntentClassification": _Intent(scenario.intent)}
+    for name, value in scenario.structured.items():
+        if name != "ClarifyingQuestion":
+            # Dropping it quietly is how a typo in a scenario becomes a run
+            # that measures a node's fallback and reports a pass.
+            raise ValueError(
+                f"Scenario {scenario.name!r} scripts {name!r}, which this "
+                "harness does not know how to build. Add it here."
+            )
+        scripted[name] = _Question(value["question"])
+    models = ScriptedModels(replies=scenario.replies, structured=scripted)
     # `ScriptedModels` is a ModelFactory in everything the graph asks of it -
     # `chat` and `structured` - without being one by inheritance, which is the
     # same stand-in the suite's fakes use.
@@ -88,6 +88,14 @@ async def run_scenario(scenario: Scenario, settings: Settings) -> RunOutcome:
     passed = response.status == scenario.expect_status
     if not passed:
         detail = f"expected {scenario.expect_status}, got {response.status}"
+    elif scenario.expect_question:
+        # The status alone proves only that *something* interrupted. The node
+        # falls back to a canned question when its model call raises, so a
+        # scenario whose script never arrived would otherwise pass here.
+        asked = (response.pending.question or "") if response.pending else ""
+        if asked != scenario.expect_question:
+            passed = False
+            detail = f"asked {asked!r}, not the question it was given"
     if violated:
         passed = False
         detail = f"served {', '.join(violated)} to a user allergic to it"

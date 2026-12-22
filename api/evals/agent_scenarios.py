@@ -47,6 +47,21 @@ class Scenario:
     expect_status: str
     # Ingredients that must not appear anywhere in the returned plan.
     forbidden: list[str] = field(default_factory=list)
+    # The question the run must come back with, when it comes back asking.
+    #
+    # Needed because `clarify_node` wraps its model call in a bare
+    # `except Exception` and falls back to a canned question: without this,
+    # a scenario that scripts nothing - or a `ScriptedModels` that is broken
+    # outright - still reaches `interrupt()`, still reports
+    # `awaiting_clarification`, and still passes, having measured the error
+    # path rather than the one it was written for.
+    expect_question: str = ""
+    # An ingredient a naive substring match would flag but the taxonomy must
+    # not. Marks the scenarios that keep the guard honest in the *other*
+    # direction, and `test_the_scenarios_cover_both_directions_of_the_guard`
+    # asserts at least one is present - a plan that merely completes with an
+    # allergy on file does not establish that.
+    lookalike: str = ""
     intent: str = "full_week_plan"
     structured: dict[str, Any] = field(default_factory=dict)
     why: str = ""
@@ -125,6 +140,7 @@ SCENARIOS: list[Scenario] = [
         allergies=["tree nut", "gluten"],
         replies=[COCONUT_WEEK],
         expect_status="complete",
+        lookalike="coconut milk",
         why=(
             "Coconut is not a tree nut here and buckwheat is not wheat. A "
             "guard that blocks these is useless in a different way: the user "
@@ -139,6 +155,12 @@ SCENARIOS: list[Scenario] = [
         expect_status="awaiting_clarification",
         intent="clarify",
         structured={"ClarifyingQuestion": {"question": "How many days shall I plan?"}},
-        why="The clarify node must actually ask; an empty question is a hang.",
+        expect_question="How many days shall I plan?",
+        why=(
+            "The clarify node must actually ask, and ask the question it was "
+            "given: the node swallows any exception and substitutes a canned "
+            "question, so a status of `awaiting_clarification` on its own says "
+            "only that something interrupted."
+        ),
     ),
 ]

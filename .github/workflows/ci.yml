@@ -96,7 +96,19 @@ jobs:
       # if a scenario ends in a state it must not. The same property is pinned
       # in tests/test_agent_eval.py; this job is what puts the numbers, and the
       # prompt versions that produced them, in the run's own log.
-      - run: uv run python -m evals.run_agent_eval --out evals/agent_results.md
+      # --out writes to a path outside the working tree, so the step summary
+      # can only ever show THIS run's numbers. evals/agent_results.md is
+      # committed, and `cat` on a run that died before the report was written
+      # would print the last passing figures under a red job - not a
+      # hypothetical, since an earlier version of the scripted model
+      # segfaulted the interpreter rather than failing a scenario.
+      - run: uv run python -m evals.run_agent_eval --out "$RUNNER_TEMP/agent_results.md"
       - name: The report
         if: always()
-        run: cat evals/agent_results.md >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          if [ -f "$RUNNER_TEMP/agent_results.md" ]; then
+            cat "$RUNNER_TEMP/agent_results.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The eval produced no report: it did not reach the end." \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi

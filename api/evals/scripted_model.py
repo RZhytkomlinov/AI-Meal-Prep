@@ -98,21 +98,40 @@ class ScriptedChatModel(BaseChatModel):
         index = min(len(self.prompts) - 1, len(self.replies) - 1)
         reply = self.replies[index]
 
-        if self.structured_tool:
-            message = AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": self.structured_tool,
-                        "args": json.loads(reply),
-                        "id": f"call_{len(self.prompts)}",
-                        "type": "tool_call",
-                    }
-                ],
-            )
-        else:
-            message = AIMessage(content=reply)
+        message = self._message(reply)
         return ChatResult(generations=[ChatGeneration(message=message)])
+
+    def _message(self, reply: str) -> AIMessage:
+        """The reply in the envelope a provider would use.
+
+        A reply that is not a plan is answered as **content**, not as a tool
+        call, and that is a scenario rather than a mistake: a provider
+        sometimes returns prose, or the structure inside a markdown fence,
+        instead of calling the tool - which is exactly what
+        ``extract_week_plan`` is "deliberately forgiving about the envelope"
+        for. Parsing it here with ``json.loads`` and letting the error escape
+        would make that scenario impossible to write, and would take the whole
+        eval down with a traceback instead of failing one row.
+        """
+        if not self.structured_tool:
+            return AIMessage(content=reply)
+        try:
+            args = json.loads(reply)
+        except json.JSONDecodeError:
+            return AIMessage(content=reply)
+        if not isinstance(args, dict):
+            return AIMessage(content=reply)
+        return AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": self.structured_tool,
+                    "args": args,
+                    "id": f"call_{len(self.prompts)}",
+                    "type": "tool_call",
+                }
+            ],
+        )
 
     async def _agenerate(
         self,

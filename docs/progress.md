@@ -848,4 +848,42 @@ rather than under `agent/` because `rags/extraction.py` has a prompt too, and
 planner. `test_no_node_still_carries_a_prompt_of_its_own` greps for the shape
 all five used to have, so the registry cannot be quietly bypassed.
 
-617 passing, ruff and mypy clean.
+### What the first review found
+
+Five, and three of them were the same mistake in different places: a check
+that reads as a guarantee and is not one.
+
+**The clarify scenario verified nothing it claimed to.** It was documented as
+"the clarify node must actually ask", and the runner read only the status.
+`clarify_node` wraps its model call in a bare `except Exception` and falls back
+to a canned question - so a scenario that scripted no question at all still
+reached `interrupt()`, still reported `awaiting_clarification` and still
+passed, having measured the error path. Worse, that made the harness's whole
+`structured` mechanism unverified: it could have been broken outright with the
+row still green. `expect_question` now pins the question, the runner refuses a
+`structured` key it cannot build instead of dropping it silently, and removing
+the script was confirmed to turn the row red and name the canned fallback.
+
+**The both-directions test was satisfied by the baseline scenario.** It
+asserted `expect_status == "complete" and allergies and not forbidden`, which
+the plain clean-plan scenario meets - so both lookalike scenarios could have
+been deleted and the suite would have stayed green, with the one property the
+test exists to protect gone. Scenarios carry an explicit `lookalike` now, and
+a second test runs them rather than asserting about them.
+
+**A crashed eval printed the last passing numbers.** `evals/agent_results.md`
+is committed, and the report step is `if: always()`, so a run that died before
+writing - which this file's own history contains, in the form of a segfault -
+would `cat` the committed copy into the step summary under a red job. The
+report is written to `$RUNNER_TEMP` now, so the summary is this run's or it
+says there wasn't one.
+
+Two nits. `getattr(settings.mcp, f"{name}_url", "")` gave the same answer for
+a blank URL ("not deployed") and a missing setting (a bug), so a server added
+to `SERVER_NAMES` and not to `MCPSettings` would have been skipped silently
+forever. And a non-JSON reply raised `JSONDecodeError` inside the model, which
+no node catches - so the prose-instead-of-a-plan case that
+`extract_week_plan` exists to handle could not be written as a scenario, and
+attempting it would have ended the run in a traceback rather than a failed row.
+
+620 passing, ruff and mypy clean.
