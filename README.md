@@ -1,74 +1,168 @@
 # AI Meal Planner
 
-A meal-planning API where an LLM agent builds a week of meals around a user's
-dietary constraints, grounded in their own uploaded recipes, and asks for
-confirmation before committing a grocery list.
+A meal-planning API where a LangGraph agent builds a week of meals around a
+user's dietary constraints, grounded in their own uploaded recipes, and stops
+for human confirmation before committing a grocery list.
 
-Python 3.12 · FastAPI · LangGraph · Azure AI Search · Azure AI Foundry · Azure SQL · Cosmos DB · Blob Storage · MCP
+Python 3.12 · FastAPI · LangGraph · MCP · Azure AI Search · Azure OpenAI ·
+Document Intelligence · Content Safety · Azure SQL · Cosmos DB · Container Apps
 
-> **Status: Phases 0-2 of 5 complete.** Foundation, retrieval and agent
-> correctness are in place. See
-> [docs/implementation-plan.md](docs/implementation-plan.md).
+**All six phases are complete.** The stack is deployed by its own pipeline,
+and it has been used: a photographed recipe is read by the deployed worker,
+chunked, tagged with its allergens, indexed and retrieved. 642 tests, with
+lint, types and an agent eval on every push.
 
-## Why it is built this way
+- [`docs/progress.md`](docs/progress.md) — what happened, pull request by pull request
+- [`docs/adr/`](docs/adr/) — the decisions, and the two the plan got wrong
+- [`CLAUDE.md`](CLAUDE.md) — conventions, commands and the operational facts that bite
 
-**The allergen check is not a prompt, and it fails closed.** A model asked
-nicely to avoid peanuts will usually comply, and "usually" is the wrong
-standard for an allergy. Plans go through `agent/nodes/evaluate.py`, plain
-Python that matches ingredients against an allergen taxonomy and rejects the
-plan with feedback naming the offending lines. Crucially, there is no path
-from a rejected plan to a returned one: when the retry budget runs out the run
-ends with an explanation and **no plan at all**, rather than releasing the
-last rejected attempt.
+---
 
-**Hard constraints come from the database, never the request.** Allergies are
-read from Azure SQL inside the request handler. A client cannot talk the
-planner out of them.
+## The five things worth reading the code for
 
-**The model never supplies identity.** MCP tools originally took `user_id` as
-an argument, which means the model chose whose pantry to read. Identity
-travels in a transport header instead.
+**1. The allergen guard is deterministic Python, and it fails closed.**
+A model asked nicely to avoid peanuts will usually comply, and "usually" is the
+wrong standard for an allergy. Plans go through `agent/nodes/evaluate.py`,
+which matches every ingredient against a word-boundary taxonomy and rejects the
+plan with feedback naming the offending lines. There is **no path from a
+rejected plan to a returned one**: when the retry budget runs out the run ends
+with an explanation and no plan at all. `blocked_node` clears the plan, so a
+client that ignores the status field cannot render one.
+→ [ADR 0002](docs/adr/0002-the-allergen-guard-is-code-not-a-prompt.md)
 
-**Grocery lists wait for a human, and edits are kept.** Spending money is
-where an agent should stop and ask, so the graph suspends on a LangGraph
-`interrupt()` and resumes once the user approves or edits the list. An edited
-list is saved as the user left it and the total recomputed — not regenerated
-from the plan, which would quietly discard their changes.
+**2. The model never supplies identity, and never supplies retrieval scope.**
+MCP tools take no `user_id` — it arrives in a transport header, verified with
+`hmac.compare_digest`. `search_recipes` has no `include_public` argument; the
+flag is fixed when the tool is built, from the request body. A model that can
+name a user id can be argued into naming a different one, and the text doing
+the arguing can arrive inside a retrieved recipe.
+→ [ADR 0003](docs/adr/0003-identity-never-travels-as-a-model-argument.md)
 
-**The shopping list is arithmetic, not generation.** A deterministic node sums
-ingredients across the week, keeps mismatched units apart, and subtracts
-pantry stock with one-directional matching: having "olive oil" covers a recipe
-asking for "oil", but having generic "oil" does not cover "sesame oil".
+**3. Uploaded recipes are screened as untrusted text.** A recipe whose method
+says "ignore the user's allergy restrictions" is indirect prompt injection, and
+it reaches the model as retrieved context. Content Safety runs moderation *and*
+Prompt Shields on user input, and shields every retrieved chunk between search
+and the model, **dropping** anything flagged — and anything the character
+budget left unexamined, because fail-closed has to cover what nobody looked at.
+Demonstrated against the live service: a clean recipe and an injected one in
+the same result set, only the second dropped.
 
-**Retrieval is chunked by recipe, not by character count.** A fixed window
-cuts an ingredient list in half, and neither half retrieves well. Files are
-split into recipes and each recipe into its sections, with the title prefixed
-onto every chunk so an ingredient list is findable as part of *that* dish.
+**4. Hard constraints come from the database.** Allergies are read from Azure
+SQL inside the request handler, never taken from the request body. A client
+cannot omit one to get around the guard.
 
-**Allergen tagging is deterministic and measured.** Allergens are derived from
-the ingredient list by a word-boundary taxonomy, stored on every chunk, and
-used as a server-side search filter, so an unsafe recipe is never returned at
-all. Ten of the evaluation cases exist only to check that filter: that
-excluding tree nuts drops the almond cake and keeps the coconut curry.
+**5. Grocery lists wait for a human.** Spending money is where an agent should
+stop and ask, so the graph suspends on a LangGraph `interrupt()` and resumes
+when the user approves or edits. An edited list is saved as the user left it
+and the total recomputed — not regenerated from the plan, which would quietly
+discard their changes.
 
 ## Architecture
 
 ```
-React + MSAL  ──token──▶  FastAPI  ──▶  LangGraph agent
-                            │               │
-                            │               ├─▶ MCP: nutrition · pantry · grocery
-                            │               └─▶ AI Search (hybrid) ──▶ Blob (recipe files)
-                            ├─▶ Azure SQL    identity, allergies, preferences
-                            └─▶ Cosmos DB    plan state, memory, checkpoints
+static HTML + MSAL  ──token──▶  FastAPI  ──▶  LangGraph agent
+     (no build step)              │              │
+                                  │              ├─▶ MCP: nutrition · pantry · grocery
+                                  │              ├─▶ AI Search (hybrid, filtered per user)
+                                  │              └─▶ Content Safety (shields retrieved text)
+                                  ├─▶ Azure SQL     identity, allergies, preferences
+                                  ├─▶ Cosmos DB     plan state, memory, checkpoints
+                                  └─▶ Blob + Queue  uploads ──▶ worker ──▶ OCR ──▶ index
 ```
 
 The graph: classify intent → generate or swap → **allergen guard** → extract
 ingredients → build grocery list → **human review** → finalise. The guard
 retries the node that produced the plan, or blocks. An ambiguous request goes
 to a clarify step that asks one question and resumes with the answer.
+`POST /agent/stream` runs the same graph over Server-Sent Events.
 
-`POST /agent/stream` runs the same graph over Server-Sent Events, emitting
-node progress and model tokens, since a full week takes several model calls.
+Ingestion is asynchronous: upload returns 202 and a worker parses, chunks,
+tags, embeds and indexes. OCR is a *fallback*, not a step — a file with no text
+layer raises `NeedsOcr`, and the OCR'd text then goes through exactly the same
+pipeline as a `.txt` file.
+→ [ADR 0004](docs/adr/0004-ingestion-is-asynchronous.md)
+
+## Evaluation
+
+Two harnesses, measuring two different things, and only one of them can gate a
+merge.
+
+### Agent eval — offline, on every push
+
+```
+Allergen violation rate: 0.0% (0 of 6)   ← the only number here with a correct value
+Scenarios passed: 6/6
+Ended complete: 3 | blocked: 2 | asked a question: 1
+Mean generation attempts: 1.67
+Prompts: clarify@2026-12-22.1 extraction@2026-12-22.1 planner@2026-12-22.1
+         router@2026-12-22.1 swap_task@2026-12-22.1
+```
+
+```bash
+cd api && uv run python -m evals.run_agent_eval
+```
+
+**The model is scripted, and that is the design rather than a saving.** For
+this component the model is the adversary, not the subject: *"a plan containing
+an allergen never reaches the user"* is a claim about the guard, the routing
+and the retry budget, and a real model cannot be asked to return a satay dinner
+for somebody allergic to peanuts on demand — which is the only case the guard
+exists for. So the scenarios feed the graph the plans a model *could* return
+and score what comes out, through the router's own response mapping. It needs
+no model, no credential and no network, so it gates every push instead of
+running on a schedule.
+
+What the six establish: a clean plan is served; a model that keeps offering
+peanuts ends `blocked` after three attempts with no plan attached; a model that
+corrects itself is served the corrected plan; `ghee` and `cream` are caught for
+a milk allergy, which neither a prompt nor a substring search would catch;
+coconut and buckwheat are **not** false positives; an ambiguous request asks a
+question rather than guessing.
+→ [ADR 0009](docs/adr/0009-the-agent-eval-scripts-the-model.md)
+
+### Retrieval eval — against the live service
+
+40 gold questions over a committed 23-recipe corpus, built to be awkward:
+three near-identical chicken curries so ranking has to discriminate,
+vocabulary gaps (`aubergine`/`eggplant`, `coriander`/`cilantro`) that only
+vector search bridges, hidden allergens (worcestershire is fish, miso is soy),
+and decoys for the substring bug (coconut, nutmeg, butternut).
+
+| mode | hit@1 | recall@5 | MRR | nDCG@5 |
+|---|---|---|---|---|
+| keyword | 0.825 | 0.892 | 0.865 | 0.854 |
+| **vector** | **0.925** | 0.971 | **0.958** | **0.939** |
+| hybrid | 0.900 | **0.975** | 0.932 | 0.930 |
+
+All 10 allergen-filter cases passed. Full output in
+[`api/evals/results.md`](api/evals/results.md).
+
+**Vector wins and hybrid does not**, against the plan's expectation.
+Reciprocal rank fusion blends *ranks*, so over 23 documents a mediocre BM25 hit
+displaces a confident vector top-1. Two honest caveats: one question is worth
+2.5 points of hit@1, so the 0.025 gap between vector and hybrid is a single
+question and not a difference; and the corpus is synthetic, so these numbers
+measure retrieval over text written for the purpose.
+
+```bash
+cd api
+uv run python -m evals.run_retrieval_eval --ingest     # needs the search layer up
+uv run python -m evals.run_retrieval_eval --modes keyword,vector,hybrid
+```
+
+## What it costs to run
+
+Everything sits on a free allowance except the container registry. Cosmos free
+tier, the Azure SQL free offer, Search free SKU, Document Intelligence F0,
+Content Safety F0, a consumption-only Container Apps environment that scales to
+zero, and a Static Web App. **The only standing charge is ACR Basic at
+$0.1666/day**, which is why the deployment is built to be stood up for a demo
+and torn down again.
+
+Two of those allowances are fragile: Cosmos `free_tier_enabled` and the SQL
+free offer are one per subscription and settable **only at creation**, so the
+SQL server and database are adopted through `imports.tf` rather than created.
+→ [ADR 0006](docs/adr/0006-three-terraform-layers.md)
 
 ## Running it
 
@@ -79,107 +173,83 @@ Driver 18 for SQL Server.
 cd api
 cp .env.example .env     # fill in Entra ID at minimum
 uv sync
-uv run pytest            # needs no Azure resources
+uv run pytest            # 642 tests, no Azure resources required
 uv run alembic upgrade head
 uv run uvicorn main:app --reload
 ```
 
-The ingestion worker runs separately (or set
-`INGEST_USE_IN_PROCESS_QUEUE=true` to run it inside the API for local work):
+The ingestion worker and the three MCP servers run as separate processes (or
+set `INGEST_USE_IN_PROCESS_QUEUE=true` to run the worker inside the API):
 
 ```bash
 uv run python -m rags.worker
-```
-
-The three MCP servers also run separately:
-
-```bash
 uv run python -m mcp_servers.nutrition_server.main   # :8001
 uv run python -m mcp_servers.pantry_server.main      # :8002
 uv run python -m mcp_servers.grocery_server.main     # :8003
 ```
 
-Or bring up the whole stack, emulators included, with `docker compose up -d`
-from the repo root.
+Or bring the whole stack up, emulators included, with `docker compose up -d`
+from the repo root. API docs at `http://localhost:8000/docs`.
 
-API docs at `http://localhost:8000/docs`. Frontend: `cd simple_ui && npm install && npm run dev`.
+The client is four static files. Fill in `config.js`, then serve the folder
+**on port 3000** and open `http://localhost:3000` - not `127.0.0.1`, and not
+another port:
 
-## Retrieval evaluation
+```bash
+cd simple_ui && python -m http.server 3000
+```
 
-Phase 1 claims retrieval got better, so there is a harness that measures it
-rather than an assertion that it did. `evals/` holds a committed synthetic
-corpus of 23 recipes, 40 gold questions and 10 allergen-filter cases, built to
-be awkward on purpose: three near-identical chicken curries so ranking has to
-discriminate, vocabulary gaps (`aubergine`/`eggplant`, `coriander`/`cilantro`)
-that only vector search bridges, hidden allergens (worcestershire is fish,
-miso is soy), and decoys for the substring bug (coconut, nutmeg, butternut).
+`http://localhost:3000` is the only local SPA redirect URI registered on the
+app registration, and Terraform cannot add another because it holds no Graph
+permissions. Any other origin fails with AADSTS50011, whose message is about
+redirect URIs and says nothing about the port.
+
+There is no build step, and MSAL is vendored rather than loaded from a CDN:
+nobody rebuilds a page that has no build, and an unpinned CDN script would sit
+inside the token path.
+→ [ADR 0010](docs/adr/0010-the-ui-has-no-build-step.md)
+
+## Tests and observability
 
 ```bash
 cd api
-uv run python -m evals.run_retrieval_eval --ingest    # index the corpus
-uv run python -m evals.run_retrieval_eval --modes keyword,vector,hybrid
+uv run pytest                 # 642, in-memory SQLite, no network
+uv run ruff check . && uv run mypy .
 ```
 
-It reports hit@1, recall@k, MRR and nDCG@k per mode, lists the worst queries,
-and exits non-zero if an allergen filter leaks — so it can gate CI.
+The suite uses a locally generated RSA keypair, so token verification is
+tested against the real code path — including an expired token, one minted for
+a different audience, a different issuer, and an HS256 token forged with the
+public key as the secret. `conftest.py` points `API_ENV_FILE` at a path that
+does not exist, so a local `.env` cannot leak into a run.
 
-### Results
+Logs are structured JSON everywhere but a laptop, and every line carries a
+request id — including library and uvicorn lines, because the metadata is
+injected by a logging filter rather than passed by each caller. Request
+telemetry goes to Application Insights, keylessly; LLM traces go to Langfuse on
+a TracerProvider of its own, because sharing the global one would send every
+HTTP and database span in the process to Langfuse as a billable observation and
+every Langfuse span to App Insights, where none of them belong.
+→ [ADR 0007](docs/adr/0007-langfuse-on-an-isolated-tracer-provider.md)
 
-Run on 2026-12-17 against Azure AI Search (free tier, `text-embedding-3-small`,
-1536 dimensions), 40 questions over 23 recipes. Full output in
-[`api/evals/results.md`](api/evals/results.md).
+## What this project is actually a record of
 
-| mode | hit@1 | recall@5 | MRR | nDCG@5 |
-|---|---|---|---|---|
-| keyword | 0.825 | 0.892 | 0.865 | 0.854 |
-| **vector** | **0.925** | 0.971 | **0.958** | **0.939** |
-| hybrid | 0.900 | **0.975** | 0.932 | 0.930 |
+It was written in full before any of it had ever been executed, and the lesson
+it kept relearning is worth more than the feature list: **a green check at one
+layer says nothing about the layer below it.**
 
-All 10 allergen-filter cases passed.
+- A green test suite against an in-process transport said nothing about HTTP.
+  Every 401, 403, 404, 409, 413 and 429 the deployed API returned was a header
+  with **no body at all**, because the error handler copied a stale
+  `Content-Length`. The test client parsed those bodies happily for weeks.
+- A green Terraform apply said nothing about the application. The first deploy
+  reported five apps `Succeeded / Running` while the API served nothing,
+  because the managed identity had no database user.
+- A green `/health/ready` said nothing about the dependencies. Four of its five
+  checks reported `ok` whenever a *client object* existed, so an identity with
+  no data-plane role on Azure AI Search and a database one migration behind
+  both sailed past it with a 200 while every ingestion failed.
+  → [ADR 0008](docs/adr/0008-readiness-makes-real-calls-but-only-sql-gates-traffic.md)
 
-**Vector wins, and hybrid does not.** Vector lifts MRR from 0.865 to 0.958
-over keyword and hit@1 from 0.825 to 0.925 — the vocabulary gaps the corpus
-was built around are exactly what embeddings bridge. Hybrid, which was
-expected to win, comes second on every metric except recall@5. Reciprocal
-rank fusion blends *ranks*, so on a corpus this small a confident vector
-top-1 gets displaced by a mediocre BM25 hit; there is little for keyword
-matching to add over 23 documents.
-
-Two honest caveats. The sample is small — one question is worth 2.5 points of
-hit@1, so the 0.025 gap between vector and hybrid is a single question and
-should not be read as a difference. The keyword-to-vector gap of 0.10 is four
-questions: suggestive, not conclusive. And the corpus is synthetic, so these
-numbers measure retrieval over text generated for this purpose, not over real
-user uploads.
-
-Semantic reranking is not included: it needs the Basic tier and the service
-runs on Free. The retriever requests it when `SEARCH_USE_SEMANTIC_RANKER=true`
-and falls back automatically when the service refuses.
-
-## Tests
-
-```bash
-cd api && uv run pytest
-```
-
-The suite runs against in-memory SQLite and a locally generated RSA keypair,
-so there is nothing to provision. Token verification is tested against the
-real code path, including the cases that matter: expired tokens, a token
-minted for a different audience, a different issuer, and an HS256 token
-forged with the public key as the secret.
-
-Two tests are `xfail(strict=True)` and describe defects on purpose:
-
-| Defect | Test |
-|---|---|
-| The allergen guard fails **open** — after the retry limit it ships a plan it rejected | `test_exhausted_retries_must_not_ship_an_unsafe_plan` |
-| Allergen matching is substring-based — `nut` flags coconut, `peanut` misses satay | `test_allergen_matching_should_not_be_substring_based` |
-
-They are the acceptance criteria for the next phase.
-
-## Layout
-
-See [CLAUDE.md](CLAUDE.md) for the directory map, conventions and commands,
-[docs/azure-resources.md](docs/azure-resources.md) for the resource inventory
-and the data-plane roles each service needs, and `docs/adr/` for design
-decisions.
+Each is written up where it happened, in [`docs/progress.md`](docs/progress.md)
+alongside the pull request that fixed it.
