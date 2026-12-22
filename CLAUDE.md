@@ -745,15 +745,16 @@ has not changed.
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
 - `origin` is the GitHub repo, **public**, and `main` is pushed and in sync.
-  Thirteen pull requests have merged: #1 settings injection and the
+  Fourteen pull requests have merged: #1 settings injection and the
   `ExternalServices` composition root, #2 both Terraform layers applied plus
   the eval numbers and Azure OpenAI auth, #3 mypy clean and the notes made
   true, #4 the retrieval scope taken off the model, #5 CI, #6 the Terraform
   layers renamed, #7 the notes made true again, #8 JSON logs and App
   Insights, #9 the Phase 5 plan, #10 the app layer and remote state, #11 the
   deploy identity and the platform apply, #12 the OIDC subject and the UI's
-  app registration, #13 the notes after #12. (#14, this one, records what the
-  first `app/` apply turned up.) Branch from a freshly fetched `origin/main`;
+  app registration, #13 the notes after #12, #14 what the first `app/` apply
+  turned up. (#15, this one, is Langfuse tracing on its own
+  `TracerProvider`.) Branch from a freshly fetched `origin/main`;
   merges are squashes, so see the convention above before stacking anything.
   Because the repository is public, nothing private belongs in it: the
   job-application notes live in `.claude/rules/personal/`, which is
