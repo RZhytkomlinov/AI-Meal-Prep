@@ -15,10 +15,18 @@ that, two decisions worth holding in place with a test:
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
+from fastapi import Depends
 from fastapi.testclient import TestClient
 
 from dependencies.auth_deps import get_token_claims
+from dependencies.rate_limit_deps import (
+    enforce_default_rate_limit,
+    enforce_expensive_rate_limit,
+    get_expensive_rate_limit_charge,
+)
 from main import create_app
 from rate_limiting import RateLimiter, RateLimitPolicy, principal_key
 
@@ -372,3 +380,145 @@ def test_the_429_declares_the_length_it_actually_sends(limited_app):
     assert int(response.headers["content-length"]) == len(response.content)
     # And the header a client acts on still came across.
     assert "Retry-After" in response.headers
+
+
+# --- which routes carry which allowance ----------------------------------------
+#
+# The split is the whole argument of this feature, and it is spread over two
+# routers plus one handler that charges itself. Nothing else would notice a
+# costly route added later with no dependency, or one that loses it in a merge.
+#
+# This reads FastAPI's own route objects, which is version-specific: a router
+# included with `dependencies=[...]` keeps those on the wrapper rather than on
+# the routes themselves. `test_the_route_walk_still_works` fails loudly if an
+# upgrade moves them, so the assertions below cannot start passing vacuously.
+
+EXPENSIVE_ROUTES = {
+    ("POST", "/recipes/upload"),
+    ("POST", "/recipes/{document_id}/retry"),
+    ("POST", "/agent/run"),
+    ("POST", "/agent/stream"),
+}
+
+
+def _walk(app):
+    """(method, path, {dependency callables}) for every mounted route,
+    including the ones attached at ``include_router`` time."""
+    for included in app.routes:
+        router = getattr(included, "original_router", None)
+        if router is None:
+            continue
+        context = getattr(included, "include_context", None)
+        attached = {
+            depends.dependency for depends in (getattr(context, "dependencies", None) or [])
+        }
+        for route in router.routes:
+            dependant = getattr(route, "dependant", None)
+            if dependant is None:
+                continue
+            calls = {sub.call for sub in dependant.dependencies} | attached
+            for method in sorted(route.methods or ()):
+                yield method, route.path, calls
+
+
+def _routes_declaring(app, dependency) -> set[tuple[str, str]]:
+    return {(method, path) for method, path, calls in _walk(app) if dependency in calls}
+
+
+def test_the_route_walk_still_works(settings):
+    """The guard on the three tests below. If a FastAPI upgrade changes where
+    route dependencies live, they would all pass against an empty set."""
+    app = create_app(settings)
+    found = {(method, path) for method, path, _ in _walk(app)}
+
+    assert ("GET", "/health/live") in found
+    assert ("POST", "/agent/run") in found
+    assert any(calls for _, _, calls in _walk(app))
+
+
+def test_which_routes_are_expensive_is_pinned(settings):
+    """A new route that spends money and forgets the dependency is capped only
+    by the general allowance - twelve times the spend. Add it here as well as
+    to the decorator, or decide deliberately that it belongs on the general
+    allowance, as the two search routes do: they embed the query, which costs,
+    but a `text-embedding-3-small` call is three orders of magnitude cheaper
+    than a planning run and searching is what a demo does repeatedly."""
+    app = create_app(settings)
+
+    assert _routes_declaring(app, enforce_expensive_rate_limit) == EXPENSIVE_ROUTES
+
+
+def test_resume_charges_itself_rather_than_declaring_the_dependency(settings):
+    """It is the one route whose cost depends on its body - a grocery decision
+    regenerates nothing, a clarification answer re-enters the generate node -
+    so it takes the charge callable and calls it only for the second."""
+    app = create_app(settings)
+
+    assert ("POST", "/agent/resume") not in _routes_declaring(app, enforce_expensive_rate_limit)
+    assert ("POST", "/agent/resume") in _routes_declaring(app, get_expensive_rate_limit_charge)
+
+
+def test_every_router_but_health_carries_the_general_allowance(settings):
+    """`/health` is the readiness probe and has no user to key on; everything
+    else is authenticated and must be accounted for."""
+    app = create_app(settings)
+
+    paths = {path for _, path in _routes_declaring(app, enforce_default_rate_limit)}
+
+    assert not any(path.startswith("/health") for path in paths)
+    for expected in ("/auth/me", "/recipes", "/users/me/allergies", "/agent/run"):
+        assert expected in paths, f"{expected} is not rate-limited"
+
+
+# --- charging from inside a handler --------------------------------------------
+
+
+def test_the_charge_callable_raises_the_same_429(settings, monkeypatch):
+    """`/agent/resume` cannot be driven end to end here - its own dependencies
+    want a database - so the mechanism it uses is exercised on a route of its
+    own. The point is that a handler-raised refusal is indistinguishable from
+    a dependency-raised one: same status, same headers, same message."""
+    monkeypatch.setattr(settings.rate_limit, "enabled", True)
+    monkeypatch.setattr(settings.rate_limit, "expensive_requests", 1)
+
+    app = create_app(settings)
+
+    @app.post("/_charge")
+    def charge_route(
+        charge: Callable[[], None] = Depends(get_expensive_rate_limit_charge),
+    ) -> dict[str, str]:
+        charge()
+        return {"status": "charged"}
+
+    app.dependency_overrides[get_token_claims] = lambda: {"oid": "object-id"}
+
+    with TestClient(app) as client:
+        assert client.post("/_charge").json() == {"status": "charged"}
+
+        refused = client.post("/_charge")
+
+    assert refused.status_code == 429
+    assert refused.headers["X-RateLimit-Policy"] == "expensive"
+    assert int(refused.headers["Retry-After"]) >= 1
+    assert int(refused.headers["content-length"]) == len(refused.content)
+
+
+def test_nothing_is_charged_when_the_handler_does_not_ask(settings, monkeypatch):
+    """Which is the whole reason the route takes a callable: a grocery-decision
+    resume resolves this dependency and spends nothing."""
+    monkeypatch.setattr(settings.rate_limit, "enabled", True)
+    monkeypatch.setattr(settings.rate_limit, "expensive_requests", 1)
+
+    app = create_app(settings)
+
+    @app.post("/_no_charge")
+    def no_charge_route(
+        charge: Callable[[], None] = Depends(get_expensive_rate_limit_charge),
+    ) -> dict[str, str]:
+        return {"status": "free"}
+
+    app.dependency_overrides[get_token_claims] = lambda: {"oid": "object-id"}
+
+    with TestClient(app) as client:
+        for _ in range(20):
+            assert client.post("/_no_charge").status_code == 200

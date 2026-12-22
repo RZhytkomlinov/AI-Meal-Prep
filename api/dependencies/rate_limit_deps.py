@@ -12,13 +12,22 @@ for unauthenticated requests.
 "which routes are limited" is one list in one place. The expensive allowance is
 attached per route, where the cost is: ``/agent/run`` and ``/agent/stream`` in
 ``routers/agent.py``, and upload and retry in ``routers/rag.py``. Per route and
-not per router, because ``/agent/resume`` belongs to the agent router and costs
-nothing - it carries the grocery list the user already confirmed - and refusing
-it would strand a checkpointed plan the user has already spent tokens on.
+not per router, because ``/agent/resume`` belongs to the agent router and its
+cost depends on which kind of resume it is - see
+``get_expensive_rate_limit_charge`` below, which is how that route charges
+itself. ``test_which_routes_are_expensive_is_pinned`` holds the whole set in
+place, because a costly route added later with no dependency is silently
+uncapped and nothing else would notice.
+
+The two search routes are a deliberate exception: they do embed the query, so
+they do spend, but a ``text-embedding-3-small`` call is three orders of
+magnitude cheaper than a planning run and search is the one thing a demo does
+repeatedly. They take the general allowance only.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import Depends, HTTPException, status
@@ -107,6 +116,14 @@ def enforce_default_rate_limit(
     )
 
 
+def _expensive_policy(settings: Settings) -> RateLimitPolicy:
+    return RateLimitPolicy(
+        name="expensive",
+        requests=settings.rate_limit.expensive_requests,
+        window_seconds=settings.rate_limit.expensive_window_seconds,
+    )
+
+
 def enforce_expensive_rate_limit(
     claims: dict[str, Any] = Depends(get_token_claims),
     limiter: RateLimiter = Depends(get_rate_limiter),
@@ -119,12 +136,39 @@ def enforce_expensive_rate_limit(
     should not be able to reach the costly routes through a separate budget.
     """
     _enforce(
-        policy=RateLimitPolicy(
-            name="expensive",
-            requests=settings.rate_limit.expensive_requests,
-            window_seconds=settings.rate_limit.expensive_window_seconds,
-        ),
+        policy=_expensive_policy(settings),
         claims=claims,
         limiter=limiter,
         settings=settings,
     )
+
+
+def get_expensive_rate_limit_charge(
+    claims: dict[str, Any] = Depends(get_token_claims),
+    limiter: RateLimiter = Depends(get_rate_limiter),
+    settings: Settings = Depends(get_app_settings),
+) -> Callable[[], None]:
+    """The same allowance, for a route whose cost depends on its *body*.
+
+    ``/agent/resume`` is the one: a grocery decision continues a run that has
+    already been paid for and regenerates nothing, while a clarification answer
+    re-enters the generate node and spends LLM tokens. Declaring
+    ``enforce_expensive_rate_limit`` on the route would ration both, and
+    refusing a grocery decision strands a checkpointed plan; declaring neither
+    leaves a generating path capped only by the general allowance. So the route
+    takes this and charges itself, once it knows which kind of resume it has.
+
+    A callable rather than a flag, so the 429 is raised from the one place that
+    builds it - the headers and the message stay identical to the ones a route
+    dependency produces.
+    """
+
+    def charge() -> None:
+        _enforce(
+            policy=_expensive_policy(settings),
+            claims=claims,
+            limiter=limiter,
+            settings=settings,
+        )
+
+    return charge

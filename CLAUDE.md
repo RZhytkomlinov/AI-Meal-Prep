@@ -200,7 +200,18 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   own window open indefinitely and make every `Retry-After` it was handed a
   lie. `main.py` attaches the default allowance per router, which is where to
   read "what is limited"; the expensive one is attached per route, where the
-  cost is. The counters are per replica and `api_max_replicas` is 2, so the
+  cost is - four of them, pinned by
+  `test_which_routes_are_expensive_is_pinned`, because a costly route added
+  later with no dependency is capped only by the general allowance and nothing
+  else would notice. `/agent/resume` is the one route that charges *itself*,
+  through `get_expensive_rate_limit_charge`: it serves two halves of a run that
+  cost nothing like each other, and only the body says which. A grocery
+  decision regenerates nothing and must stay reachable, or a user is refused
+  the step that finishes work they have already paid for and the checkpointed
+  plan is uncollectable; a clarification answer re-enters the generate node and
+  is the same spend as `/agent/run`. The two search routes are a deliberate
+  exception the other way: they embed the query, so they do spend, but three
+  orders of magnitude less than a run. The counters are per replica and `api_max_replicas` is 2, so the
   real ceiling is 2x the configured number - accepted, because the point is to
   cap what one signed-in user can spend on tokens and OCR pages, not to meter a
   product. `RateLimiter` has one method so a Redis-backed one can replace it
@@ -598,7 +609,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 536 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 542 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

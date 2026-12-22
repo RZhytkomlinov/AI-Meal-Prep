@@ -21,7 +21,7 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 536 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Suite | 542 passing; `ruff check`, `ruff format --check` and `mypy` clean |
 | Branch | `main`, 17 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
@@ -236,6 +236,30 @@ limiting at all and matters more than the feature.
   per route.
 - Plus: the LRU eviction log printed the policy name and nothing else, so an
   operator could not tell how fast the table was churning.
+
+**What the second review found.** Three, and the first of them is the first
+round over-correcting.
+
+- Taking the expensive allowance off `/agent/resume` wholesale was too much.
+  The route serves two halves of a run: a grocery decision, which continues
+  work already paid for and regenerates nothing, and a *clarification answer*,
+  which re-enters the generate node and is the same LLM spend as `/agent/run`.
+  Only the body says which. So the route now takes
+  `get_expensive_rate_limit_charge` - a callable - and charges itself once it
+  knows, after the 422 for "neither kind" and before the `ainvoke` that
+  actually spends. The refusal is raised from the same place a route
+  dependency raises it, so the status, headers and message are identical.
+- Nothing pinned which routes are expensive. The split is spread over two
+  routers plus that handler, and a costly route added later with no dependency
+  would be capped only by the general allowance - twelve times the spend - with
+  a green suite either way. `test_which_routes_are_expensive_is_pinned` holds
+  the set of four, guarded by `test_the_route_walk_still_works` so a FastAPI
+  upgrade cannot make it pass against an empty set.
+- The two search routes do spend money per call - they embed the query - and
+  were never classified either way. They stay on the general allowance
+  deliberately: a `text-embedding-3-small` call is three orders of magnitude
+  cheaper than a planning run, and searching is what a demo does repeatedly.
+  Now written down, in `.env.example` and beside the test.
 
 It is **off by default** (`RATE_LIMIT_ENABLED=false`), so tests, docker compose
 and `uvicorn --reload` are unlimited - a developer hammering their own API is
