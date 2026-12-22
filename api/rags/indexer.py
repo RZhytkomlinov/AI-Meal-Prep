@@ -15,11 +15,18 @@ What was wrong before
 Re-indexing is idempotent: chunks are keyed off ``document_id`` and the old
 ones are deleted by a server-side ``source_blob`` filter first, so the same
 file ingested twice leaves the index in the same state.
+
+OCR sits at one point in this file and nowhere else. ``parse`` raises
+``NeedsOcr`` for a photo or a text-layerless PDF, this catches it, asks
+``rags/ocr.py`` for the text, and hands that text to exactly the same
+chunking, tagging, embedding and indexing path as a .txt file. OCR'd text is
+text; nothing downstream knows the difference, which is the point.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -33,7 +40,8 @@ from observability.logger import logger
 from rags.chunking import chunk_file
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor, RecipeMetadata
-from rags.parsers import ParseError, UnsupportedFileType, parse
+from rags.ocr import DocumentOcr, OcrNotPossible, OcrResult, OcrUnavailable
+from rags.parsers import NeedsOcr, ParsedDocument, ParseError, UnsupportedFileType, parse
 
 # Search rejects a batch over 1000 documents; vectors make them large, so the
 # batch is smaller than the hard cap.
@@ -55,6 +63,11 @@ class IndexResult:
     replaced_chunks: int
     title: str | None
     titles: list[str] = field(default_factory=list)
+    # Zero unless this document went through OCR. Kept on the row so a
+    # poorly-read photo can be told apart from a badly-written recipe: the
+    # allergen guard is only as good as the ingredient line it read.
+    ocr_pages: int = 0
+    ocr_confidence: float | None = None
 
 
 def safe_blob_name(filename: str) -> str:
@@ -81,12 +94,17 @@ class RecipeIndexer:
         settings: Settings,
         embedder: Embedder,
         extractor: MetadataExtractor,
+        ocr: DocumentOcr | None = None,
     ) -> None:
         self.search = search
         self.container = container
         self.settings = settings
         self.embedder = embedder
         self.extractor = extractor
+        # None in every environment without a Document Intelligence endpoint,
+        # which is tests, compose and a laptop. An image upload then fails its
+        # own row rather than the process.
+        self.ocr = ocr
 
     # --- blob ---------------------------------------------------------------
 
@@ -151,6 +169,58 @@ class RecipeIndexer:
 
     # --- the pipeline -------------------------------------------------------
 
+    async def _read_text(
+        self,
+        *,
+        filename: str,
+        content: bytes,
+        on_ocr_start: Callable[[], Awaitable[None]] | None,
+    ) -> tuple[ParsedDocument, OcrResult | None]:
+        """The file's text, from its text layer or from its pixels.
+
+        The local parse always runs first: born-digital uploads are most of
+        them, and they must never reach a paid page. ``NeedsOcr`` is the one
+        signal that routes a file to OCR, and it carries whatever thin text the
+        local parser did find - a page number, a running header - so that a
+        deployment without OCR can still index that rather than discarding it.
+        """
+        try:
+            return (
+                parse(
+                    filename,
+                    content,
+                    min_chars_per_page=self.settings.document_intelligence.min_chars_per_page,
+                ),
+                None,
+            )
+        except NeedsOcr as needs_ocr:
+            if self.ocr is None:
+                if needs_ocr.partial_text.strip():
+                    logger.warning(
+                        "OCR is not configured; indexing the %d characters %s did carry",
+                        len(needs_ocr.partial_text.strip()),
+                        filename,
+                    )
+                    return ParsedDocument(
+                        text=needs_ocr.partial_text, page_count=needs_ocr.page_count
+                    ), None
+                raise OcrUnavailable(
+                    f"{needs_ocr}. OCR is not configured in this environment, so this "
+                    "file cannot be read - upload the recipe as text instead."
+                ) from needs_ocr
+
+            # Checked before the call so the two F0 limits are reported as the
+            # file's problem, which they are, rather than as a service error.
+            if on_ocr_start is not None:
+                await on_ocr_start()
+            result = await self.ocr.read(content, page_count=needs_ocr.page_count)
+            if not result.text.strip():
+                raise EmptyDocument(
+                    "OCR found no text in this file. If it is a photo, check that the "
+                    "page is in focus and fills the frame."
+                ) from needs_ocr
+            return ParsedDocument(text=result.text, page_count=result.page_count), result
+
     async def index_document(
         self,
         *,
@@ -161,17 +231,24 @@ class RecipeIndexer:
         source_blob: str,
         visibility: str,
         content: bytes | None = None,
+        on_ocr_start: Callable[[], Awaitable[None]] | None = None,
     ) -> IndexResult:
         """Parse, chunk, tag, embed and index one uploaded file.
 
-        Raises ``UnsupportedFileType``, ``ParseError`` or ``EmptyDocument`` for
-        problems that are the file's fault and should be reported to the user
-        rather than retried.
+        Raises ``UnsupportedFileType``, ``ParseError``, ``OcrNotPossible`` or
+        ``EmptyDocument`` for problems that are the file's fault and should be
+        reported to the user rather than retried.
+
+        ``on_ocr_start`` is awaited just before a billed OCR call, so the
+        worker can move the row to ``ocr`` and the client can say "reading your
+        photo" rather than sitting on ``processing`` for twenty seconds.
         """
         if content is None:
             content = await self.download_blob(source_blob)
 
-        parsed = parse(filename, content)
+        parsed, ocr_result = await self._read_text(
+            filename=filename, content=content, on_ocr_start=on_ocr_start
+        )
 
         fallback_title = safe_blob_name(filename).rsplit(".", 1)[0].replace("_", " ").strip()
         recipes = chunk_file(
@@ -258,6 +335,8 @@ class RecipeIndexer:
             replaced_chunks=replaced,
             title=titles[0] if titles else None,
             titles=titles,
+            ocr_pages=ocr_result.page_count if ocr_result else 0,
+            ocr_confidence=ocr_result.mean_confidence if ocr_result else None,
         )
 
     async def purge_document(self, document_id: str, source_blob: str) -> int:
@@ -270,6 +349,8 @@ class RecipeIndexer:
 __all__ = [
     "EmptyDocument",
     "IndexResult",
+    "OcrNotPossible",
+    "OcrUnavailable",
     "ParseError",
     "RecipeIndexer",
     "UnsupportedFileType",

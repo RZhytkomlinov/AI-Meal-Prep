@@ -61,8 +61,26 @@ class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
         )
         await self.session.commit()
 
+    async def mark_reading(self, document_id: str) -> None:
+        """OCR is about to run. Its own status because it is the one stage that
+        routinely takes tens of seconds, and a client polling the row can say
+        so rather than leaving a spinner to imply something has hung."""
+        await self.session.execute(
+            update(RecipeDocument)
+            .where(RecipeDocument.id == document_id)
+            .values(status=IngestionStatus.OCR.value)
+        )
+        await self.session.commit()
+
     async def mark_indexed(
-        self, document_id: str, *, chunk_count: int, recipe_count: int, title: str | None
+        self,
+        document_id: str,
+        *,
+        chunk_count: int,
+        recipe_count: int,
+        title: str | None,
+        ocr_pages: int = 0,
+        ocr_confidence: float | None = None,
     ) -> None:
         await self.session.execute(
             update(RecipeDocument)
@@ -72,6 +90,8 @@ class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
                 chunk_count=chunk_count,
                 recipe_count=recipe_count,
                 title=title,
+                ocr_pages=ocr_pages,
+                ocr_confidence=ocr_confidence,
                 error=None,
                 indexed_at=datetime.now(UTC).replace(tzinfo=None),
             )

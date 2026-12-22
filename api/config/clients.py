@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.core.credentials import AzureKeyCredential
 from azure.cosmos.aio import CosmosClient, DatabaseProxy
 from azure.identity.aio import DefaultAzureCredential
@@ -38,6 +39,7 @@ class AzureClients:
     cosmos_db: DatabaseProxy | None
     search_client: SearchClient | None
     blob_client: BlobServiceClient | None
+    document_intelligence_client: DocumentIntelligenceClient | None = None
 
     @classmethod
     async def create(
@@ -47,6 +49,7 @@ class AzureClients:
         with_cosmos: bool = True,
         with_search: bool = True,
         with_blob: bool = True,
+        with_ocr: bool = True,
     ) -> AzureClients:
         """Build the clients that are both requested and configured."""
         credential: DefaultAzureCredential | None = None
@@ -93,11 +96,33 @@ class AzureClients:
         elif settings.blob.account_url:
             blob_client = BlobServiceClient(settings.blob.account_url, credential=_credential())
 
+        # Document Intelligence: keyless needs the account to carry a custom
+        # subdomain, because the regional endpoint
+        # (westeurope.api.cognitive.microsoft.com) accepts keys only - there is
+        # no resource in the URL for a token to be scoped to. Terraform sets
+        # `custom_subdomain_name` for exactly this reason.
+        ocr_client: DocumentIntelligenceClient | None = None
+        if with_ocr and settings.document_intelligence.configured:
+            if settings.document_intelligence.uses_key:
+                logger.warning(
+                    "Document Intelligence: key auth (prefer RBAC with Managed Identity)"
+                )
+                ocr_client = DocumentIntelligenceClient(
+                    endpoint=settings.document_intelligence.endpoint,
+                    credential=AzureKeyCredential(settings.document_intelligence.key),
+                )
+            else:
+                ocr_client = DocumentIntelligenceClient(
+                    endpoint=settings.document_intelligence.endpoint,
+                    credential=_credential(),
+                )
+
         logger.info(
-            "Azure clients ready (cosmos=%s search=%s blob=%s)",
+            "Azure clients ready (cosmos=%s search=%s blob=%s ocr=%s)",
             cosmos_client is not None,
             search_client is not None,
             blob_client is not None,
+            ocr_client is not None,
         )
         return cls(
             settings=settings,
@@ -106,6 +131,7 @@ class AzureClients:
             cosmos_db=cosmos_db,
             search_client=search_client,
             blob_client=blob_client,
+            document_intelligence_client=ocr_client,
         )
 
     def shared_credential(self) -> DefaultAzureCredential:
@@ -131,6 +157,13 @@ class AzureClients:
             raise RuntimeError("Azure AI Search is not configured (set SEARCH_ENDPOINT)")
         return self.search_client
 
+    def require_document_intelligence(self) -> DocumentIntelligenceClient:
+        if self.document_intelligence_client is None:
+            raise RuntimeError(
+                "Document Intelligence is not configured (set DOCUMENT_INTELLIGENCE_ENDPOINT)"
+            )
+        return self.document_intelligence_client
+
     def require_blob_container(self) -> ContainerClient:
         if self.blob_client is None:
             raise RuntimeError(
@@ -139,7 +172,13 @@ class AzureClients:
         return self.blob_client.get_container_client(self.settings.blob.container)
 
     async def aclose(self) -> None:
-        for client in (self.search_client, self.blob_client, self.cosmos_client, self.credential):
+        for client in (
+            self.search_client,
+            self.document_intelligence_client,
+            self.blob_client,
+            self.cosmos_client,
+            self.credential,
+        ):
             if client is None:
                 continue
             try:

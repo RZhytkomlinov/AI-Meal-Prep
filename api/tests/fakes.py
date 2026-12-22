@@ -180,3 +180,59 @@ class FakeEmbeddings:
     async def aembed_query(self, text: str) -> list[float]:
         self.query_calls.append(text)
         return self._vector(text)
+
+
+class FakeOcrWord:
+    def __init__(self, content: str, confidence: float) -> None:
+        self.content = content
+        self.confidence = confidence
+
+
+class FakeOcrLine:
+    def __init__(self, content: str) -> None:
+        self.content = content
+
+
+class FakeOcrPage:
+    def __init__(self, lines: list[str], confidence: float = 0.95) -> None:
+        self.lines = [FakeOcrLine(line) for line in lines]
+        self.words = [FakeOcrWord(word, confidence) for line in lines for word in line.split()]
+
+
+class FakeAnalyzeResult:
+    def __init__(self, pages: list[FakeOcrPage], content: str = "") -> None:
+        self.pages = pages
+        self.content = content
+
+
+class FakePoller:
+    def __init__(self, result: Any) -> None:
+        self._result = result
+
+    async def result(self) -> Any:
+        return self._result
+
+
+class FakeDocumentIntelligenceClient:
+    """Stands in for ``DocumentIntelligenceClient``.
+
+    Records every call, so a test can assert the thing that actually costs
+    money - that a born-digital upload never reached the service, and that a
+    retry of a photo was served from the cache rather than analysed twice.
+    """
+
+    def __init__(self, result: Any = None, *, error: Exception | None = None) -> None:
+        self.result = result or FakeAnalyzeResult(
+            [FakeOcrPage(["Carbonara", "400g spaghetti", "4 egg yolks"])]
+        )
+        self.error = error
+        self.calls: list[bytes] = []
+
+    async def begin_analyze_document(self, model_id: str, body: Any, **_: Any) -> FakePoller:
+        self.calls.append(getattr(body, "bytes_source", b""))
+        if self.error is not None:
+            raise self.error
+        return FakePoller(self.result)
+
+    async def close(self) -> None:
+        return None

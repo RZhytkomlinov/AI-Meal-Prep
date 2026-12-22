@@ -237,13 +237,24 @@ stands; `CLAUDE.md` carries the operational detail.
   instead, there being no request to inherit one from. ~~Upload size limits~~ already shipped in Phase 1:
   `ingestion.max_upload_bytes`, enforced in `recipe_service.py`.
 
-## Phase 5 - Photo and scanned-PDF upload, with OCR (~3-4 days, not started)
+## Phase 5 - Photo and scanned-PDF upload, with OCR (code done 2026-12-22)
 
 "Take a photo of a recipe" is the upload a phone user actually reaches for, and
-nothing here supports it. The pipeline accepts PDF, DOCX, HTML, Markdown and
+nothing here supported it. The pipeline accepted PDF, DOCX, HTML, Markdown and
 text, but every one of those paths assumes a text layer; a photo of a cookbook
-page and a scanned PDF both have none, so today they index as an empty
-document. Azure Document Intelligence's `prebuilt-read` closes that.
+page and a scanned PDF both have none, so they were refused at upload or
+indexed as an empty document. Azure Document Intelligence's `prebuilt-read`
+closes that, and it is **built as described below** - the code landed on
+2026-12-22, and `docs/progress.md` carries what is left (the browser-side
+downscale, and applying the account so the deployed worker has an endpoint).
+
+One thing the plan did not say and the build settled. The signal that a file
+needs OCR is an exception, `NeedsOcr`, raised by the pure parser and caught at
+exactly one point in `rags/indexer.py`. That keeps `rags/parsers.py` free of
+both the network and a settings object, and it means the fallback for a PDF
+with a *thin* text layer - a page number, a running header - can carry that
+text upwards, so a deployment with no OCR indexes the little it has rather than
+discarding it. The threshold, 50 characters a page, is the caller's to set.
 
 ### Where it goes
 
@@ -255,7 +266,13 @@ of ingestion.
   recognise images - JPEG `FF D8 FF`, PNG `89 50 4E 47`, TIFF `II*\0` and
   `MM\0*`, WebP `RIFF....WEBP`, HEIC/HEIF `ftyp(heic|heix|mif1)` at offset 4 -
   and maps them to a parser that raises "this one needs OCR". It does not make
-  the call.
+  the call. Two details the build added: the RIFF prefix is checked as well as
+  the `WEBP` tag, four bytes at offset 8 being something any file may hold; and
+  a file *named* as an image whose bytes are not one is refused rather than
+  sent to OCR, because a page of the monthly allowance is worth more than the
+  benefit of the doubt. The reverse - an HEIC shared under a `.jpg` name, which
+  iOS does constantly - is accepted on its bytes, both routes ending at OCR
+  anyway.
 - `rags/ocr.py` holds `DocumentOcr`: async, `azure-ai-documentintelligence`,
   `begin_analyze_document("prebuilt-read", ...)`, returning text plus
   per-page confidence. Built in `ExternalServices.create(settings,

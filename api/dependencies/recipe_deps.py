@@ -36,6 +36,11 @@ async def get_recipe_indexer(
     embedder: Embedder = Depends(get_embedder),
     extractor: MetadataExtractor = Depends(get_metadata_extractor),
 ) -> RecipeIndexer:
+    # Deliberately no OCR. Request handlers use this indexer only to write a
+    # blob and to purge a deleted document's chunks; `index_document` - the one
+    # method that can reach Document Intelligence - belongs to the worker. A
+    # request that could OCR would be a request that can block for twenty
+    # seconds and bill a page.
     return RecipeIndexer(
         clients.require_search(),
         clients.require_blob_container(),

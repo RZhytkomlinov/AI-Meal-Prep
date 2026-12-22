@@ -16,7 +16,7 @@ from models.recipe_document import IngestionStatus
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor
 from rags.indexer import RecipeIndexer
-from rags.parsers import UnsupportedFileType
+from rags.parsers import ParseError, UnsupportedFileType
 from services.recipe_service import RecipeService, UploadTooLarge
 from tests.fakes import FakeContainerClient, FakeQueue, FakeSearchClient
 
@@ -133,7 +133,36 @@ async def test_unsupported_type_is_rejected_before_storing(service, user, contai
     asynchronously in the worker."""
     with pytest.raises(UnsupportedFileType):
         await service.accept_upload(
-            user=user, filename="photo.jpeg", content=b"\xff\xd8\xff\xe0x", content_type=None
+            user=user, filename="budget.xlsx", content=b"\x00\x01binary", content_type=None
+        )
+    assert container.blobs == {}
+
+
+async def test_a_photo_is_accepted_and_queued(service, user, container, queue):
+    """The upload path does not care that this one will need OCR - that is the
+    worker's business. What matters here is that a phone photo is no longer
+    refused at the door, which is where this feature used to end."""
+    document = await service.accept_upload(
+        user=user,
+        filename="IMG_4013.jpg",
+        content=b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 64,
+        content_type="image/jpeg",
+    )
+
+    assert document.status == "pending"
+    assert container.blobs
+    assert len(queue.sent) == 1
+
+
+async def test_a_file_named_as_a_photo_that_is_not_one_is_refused(service, user, container):
+    """Storing it would spend a page of the free monthly allowance on a file
+    that holds no picture."""
+    with pytest.raises(ParseError, match="not an image"):
+        await service.accept_upload(
+            user=user,
+            filename="recipe.png",
+            content=b"plain text, no PNG header",
+            content_type=None,
         )
     assert container.blobs == {}
 

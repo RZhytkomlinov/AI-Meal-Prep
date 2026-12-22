@@ -139,6 +139,12 @@ locals {
 
     SEARCH_ENDPOINT = local.search_endpoint
 
+    # OCR. Only the worker calls it, but the API shares this map and an
+    # unconfigured endpoint is simply inert, so it is cheaper to set once than
+    # to maintain a third map for one variable. The custom-subdomain endpoint
+    # is what the platform layer emits, which is the form keyless auth needs.
+    DOCUMENT_INTELLIGENCE_ENDPOINT = local.platform.document_intelligence_endpoint
+
     # The queue is the handover between the two, so neither may fall back to
     # the in-process one: an upload accepted by the API has to be visible to
     # the worker in another container.

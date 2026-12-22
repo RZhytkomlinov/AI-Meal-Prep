@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import socket
+
 import pytest
 
 from rags.indexer import safe_blob_name
 from rags.parsers import (
+    IMAGE_EXTENSIONS,
+    PARSERS,
+    NeedsOcr,
+    ParsedDocument,
     ParseError,
     UnsupportedFileType,
     parse,
@@ -58,7 +64,7 @@ def test_sniff_rejects_a_fake_pdf():
 
 def test_sniff_rejects_unsupported_types():
     with pytest.raises(UnsupportedFileType):
-        sniff_extension("photo.jpeg", b"\xff\xd8\xff\xe0")
+        sniff_extension("sheet.xlsx", b"\x00\x01binary")
     with pytest.raises(UnsupportedFileType):
         sniff_extension("noextension", b"some text")
 
@@ -128,3 +134,170 @@ def test_safe_blob_name_strips_path_components(raw):
 )
 def test_safe_blob_name_values(raw, expected):
     assert safe_blob_name(raw) == expected
+
+
+# --- images: recognised here, read by OCR elsewhere ------------------------
+
+# Real signatures, not plausible ones. A phone's share sheet renames files
+# cheerfully, so the bytes are the only evidence of what a file is.
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 32
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+TIFF_LE = b"II*\x00" + b"\x00" * 32
+TIFF_BE = b"MM\x00*" + b"\x00" * 32
+BMP = b"BM" + b"\x00" * 32
+WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 16
+HEIC = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00" + b"\x00" * 16
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "expected"),
+    [
+        ("page.jpg", JPEG, ".jpg"),
+        ("page.jpeg", JPEG, ".jpg"),
+        ("scan.png", PNG, ".png"),
+        ("scan.tif", TIFF_LE, ".tif"),
+        ("scan.tiff", TIFF_BE, ".tif"),
+        ("scan.bmp", BMP, ".bmp"),
+        ("page.webp", WEBP, ".webp"),
+        ("IMG_4013.heic", HEIC, ".heic"),
+    ],
+)
+def test_sniff_recognises_images_by_their_bytes(filename, content, expected):
+    assert sniff_extension(filename, content) == expected
+
+
+def test_an_heic_shared_as_a_jpg_is_still_read_as_an_heic():
+    """iOS shares an HEIC under a .jpg name often enough that rejecting it for
+    lying would break the commonest upload on the commonest device. The bytes
+    decide, and both routes end at OCR anyway."""
+    assert sniff_extension("IMG_4013.jpg", HEIC) == ".heic"
+
+
+def test_webp_needs_riff_at_the_front_too():
+    """ "WEBP" at offset 8 is four bytes that any file may happen to hold; it
+    only means WebP inside a RIFF container."""
+    with pytest.raises(UnsupportedFileType):
+        sniff_extension("thing.bin", b"XXXXXXXXWEBPmore")
+
+
+def test_sniff_rejects_a_file_named_as_an_image_that_is_not_one():
+    """Sending it to OCR would spend a page of the monthly allowance on
+    something that is not a picture."""
+    with pytest.raises(ParseError, match="not an image"):
+        sniff_extension("recipe.png", b"this is plainly text, not a PNG")
+
+
+@pytest.mark.parametrize("extension", sorted(IMAGE_EXTENSIONS))
+def test_every_image_extension_routes_to_ocr(extension):
+    content = {
+        ".jpg": JPEG,
+        ".jpeg": JPEG,
+        ".png": PNG,
+        ".tif": TIFF_LE,
+        ".tiff": TIFF_LE,
+        ".bmp": BMP,
+        ".webp": WEBP,
+        ".heic": HEIC,
+        ".heif": HEIC,
+    }[extension]
+    with pytest.raises(NeedsOcr):
+        parse(f"page{extension}", content)
+
+
+def test_needs_ocr_is_a_parse_error():
+    """A caller with no OCR already treats a ParseError as permanent and
+    user-reportable, which is exactly right for a photo it cannot read. One
+    with OCR catches the narrower type."""
+    assert issubclass(NeedsOcr, ParseError)
+
+
+def test_parsers_make_no_network_call(monkeypatch):
+    """This module is pure on purpose: the decision "this file has no text" is
+    cheap and testable, and the call that follows is neither. Nothing here may
+    reach for a socket."""
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("rags.parsers must not open a socket")
+
+    monkeypatch.setattr(socket, "socket", refuse)
+    with pytest.raises(NeedsOcr):
+        parse("page.jpg", JPEG)
+    assert parse("recipe.md", b"# Carbonara\n- 4 eggs").text
+
+
+# --- the thin text layer ---------------------------------------------------
+#
+# The rule that keeps the OCR bill at zero: a PDF is parsed locally first, and
+# only a text layer thin enough to be a scan artefact (a page number, a running
+# header) sends it to OCR. Exercised through the registry rather than with a
+# handcrafted scanned PDF, because the threshold is what is under test, not
+# pypdf.
+
+
+def _pdf_yielding(text: str, pages: int):
+    def parser(_content: bytes) -> ParsedDocument:
+        return ParsedDocument(text=text, page_count=pages)
+
+    return parser
+
+
+@pytest.mark.parametrize(
+    ("text", "pages", "needs_ocr"),
+    [
+        ("", 1, True),
+        ("3", 1, True),
+        ("Chapter 7   103", 2, True),  # a header and a page number over two pages
+        ("x" * 49, 1, True),
+        ("x" * 50, 1, False),
+        ("x" * 99, 2, True),  # 50 a page is the bar, so two pages need 100
+        ("x" * 100, 2, False),
+    ],
+)
+def test_a_thin_pdf_text_layer_goes_to_ocr(monkeypatch, text, pages, needs_ocr):
+    monkeypatch.setitem(PARSERS, ".pdf", _pdf_yielding(text, pages))
+    if needs_ocr:
+        with pytest.raises(NeedsOcr):
+            parse("scan.pdf", b"%PDF-1.7 ...")
+    else:
+        assert parse("scan.pdf", b"%PDF-1.7 ...").text == text
+
+
+def test_the_threshold_is_the_callers_to_set(monkeypatch):
+    """The worker passes DOCUMENT_INTELLIGENCE_MIN_CHARS_PER_PAGE, so a
+    deployment can decide how eager it is to spend a page."""
+    monkeypatch.setitem(PARSERS, ".pdf", _pdf_yielding("x" * 60, 1))
+    assert parse("scan.pdf", b"%PDF-", min_chars_per_page=50).text
+    with pytest.raises(NeedsOcr):
+        parse("scan.pdf", b"%PDF-", min_chars_per_page=100)
+
+
+def test_a_thin_pdf_carries_its_partial_text_up(monkeypatch):
+    """So a deployment without OCR indexes the little it has instead of
+    throwing it away."""
+    monkeypatch.setitem(PARSERS, ".pdf", _pdf_yielding("Grandma's cake, page 3", 1))
+    with pytest.raises(NeedsOcr) as caught:
+        parse("scan.pdf", b"%PDF-")
+    assert caught.value.partial_text == "Grandma's cake, page 3"
+    assert caught.value.page_count == 1
+
+
+def test_a_full_pdf_never_reaches_ocr(monkeypatch):
+    """The lever that matters most: most "PDF of a recipe" is born-digital,
+    and a born-digital file must cost nothing."""
+    monkeypatch.setitem(PARSERS, ".pdf", _pdf_yielding(RECIPE_TEXT, 1))
+    assert "guanciale" in parse("carbonara.pdf", b"%PDF-1.7").text
+
+
+RECIPE_TEXT = """Spaghetti Carbonara
+Ingredients
+400g spaghetti, 150g guanciale, 4 egg yolks, 60g pecorino.
+Method
+Boil the pasta, render the guanciale, combine off the heat.
+"""
+
+
+def test_non_pdf_formats_are_never_checked_for_a_thin_layer():
+    """A DOCX, an HTML file or a .txt is never a scan, so a short one is
+    short rather than unreadable - and must not be billed for OCR."""
+    assert parse("note.txt", b"4 eggs").text == "4 eggs"
+    assert parse("note.md", b"# Eggs").text == "# Eggs"

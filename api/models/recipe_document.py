@@ -17,7 +17,7 @@ import enum
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from models.base import Base, TimestampMixin
@@ -29,9 +29,15 @@ if TYPE_CHECKING:
 class IngestionStatus(enum.StrEnum):
     PENDING = "pending"
     PROCESSING = "processing"
+    # Reading a photo or a scan with Document Intelligence. Its own status
+    # rather than a longer `processing`: OCR is the one stage that routinely
+    # takes tens of seconds, and a client polling this can say "reading your
+    # photo" instead of leaving a spinner to imply something has hung.
+    OCR = "ocr"
     INDEXED = "indexed"
     FAILED = "failed"
-    # Parsed fine but produced no text worth indexing (an empty file, a scan).
+    # Parsed fine but produced no text worth indexing (an empty file, a photo
+    # of nothing legible).
     EMPTY = "empty"
 
 
@@ -75,6 +81,15 @@ class RecipeDocument(Base, TimestampMixin):
     title: Mapped[str | None] = mapped_column(String(255), nullable=True)
     recipe_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    # Pages Document Intelligence read for this document; 0 for every upload
+    # that had a text layer, which is most of them and the reason the OCR bill
+    # is what it is.
+    ocr_pages: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Mean per-word confidence from the OCR pass, NULL when none ran. Worth
+    # storing: a 0.55 says the photo was blurry, and an allergen read off a
+    # blurry ingredient line is the one failure of this feature that matters.
+    ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Text, not String: a traceback-derived message can be long, and

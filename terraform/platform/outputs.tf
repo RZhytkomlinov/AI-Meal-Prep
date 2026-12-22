@@ -37,6 +37,15 @@ output "azure_openai_endpoint" {
   value = azurerm_cognitive_account.openai.endpoint
 }
 
+output "document_intelligence_endpoint" {
+  description = <<-EOT
+    The OCR endpoint, in its custom-subdomain form. The regional form
+    (westeurope.api.cognitive.microsoft.com) would also answer, but only to a
+    key: it names no resource, so a bearer token has nothing to be scoped to.
+  EOT
+  value       = azurerm_cognitive_account.document_intelligence.endpoint
+}
+
 output "applicationinsights_connection_string" {
   value     = azurerm_application_insights.main.connection_string
   sensitive = true
@@ -70,6 +79,9 @@ output "env_file_fragment" {
     LLM_EMBEDDING_MODEL=azure_openai:${azurerm_cognitive_deployment.embedding.name}
     AZURE_OPENAI_ENDPOINT=${azurerm_cognitive_account.openai.endpoint}
     AZURE_OPENAI_API_KEY=
+
+    DOCUMENT_INTELLIGENCE_ENDPOINT=${azurerm_cognitive_account.document_intelligence.endpoint}
+    DOCUMENT_INTELLIGENCE_KEY=
   EOT
 }
 
