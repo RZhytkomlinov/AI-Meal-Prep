@@ -111,9 +111,10 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `AzureADandPersonalMicrosoftAccount`, while the API pins its issuer to one
   tenant - so a personal Microsoft account can sign in and will then be
   rejected, because its tokens carry the MSA tenant in `iss`.
-- **The UI is a sign-in proof, not an application.** `simple_ui/` is 183 lines
-  across four files and renders exactly two states: a "Sign in with Microsoft"
-  button, and "You are logged in" with one line of text and a sign-out button.
+- **The UI is a sign-in proof, not an application.** `simple_ui/` is 281 lines
+  across four files - 183 of them JavaScript, the rest a stylesheet - and
+  renders exactly two states: a "Sign in with Microsoft" button, and "You are
+  logged in" with one line of text and a sign-out button.
   There is no chat, no profile, no allergy editing and no recipe upload, so
   `/agent/run`, `/agent/stream`, `/agent/resume`, the rag routes and the
   `PUT /users/...` routes have no caller anywhere. Its package is still named
@@ -770,8 +771,9 @@ has not changed.
   deploy identity and the platform apply, #12 the OIDC subject and the UI's
   app registration, #13 the notes after #12, #14 what the first `app/` apply
   turned up, #15 Langfuse tracing on its own `TracerProvider`. (#16, this one,
-  points the UI at the auth endpoint that exists.) Branch from a freshly fetched `origin/main`;
-  merges are squashes, so see the convention above before stacking anything.
+  points the UI at the auth endpoint that exists.) Branch from a freshly
+  fetched `origin/main`; merges are squashes, so see the convention above
+  before stacking anything.
   Because the repository is public, nothing private belongs in it: the
   job-application notes live in `.claude/rules/personal/`, which is
   gitignored and absent from `origin/main` - keep it that way.
