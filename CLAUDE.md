@@ -366,6 +366,37 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   abandons a message on a transient failure and every retry would otherwise
   re-read the same photo; and an account with no calls bills nothing, so unlike
   the search layer this one stays applied between demos.
+- **A two-byte magic number is not a magic number.** BMP's signature is `BM`,
+  which also begins "BMW chili" and "BMI-friendly lunches" - so for two commits
+  any text file starting with those letters was classified as an image and sent
+  to OCR, spending a page of the monthly allowance before failing as "this is
+  an image". `_is_bmp` checks the four-byte little-endian file size a real BMP
+  carries at offset 2 against the actual length. Every other signature here is
+  four bytes or longer, which is why only this one needed it.
+- **A TIFF is a container, so its pages are counted, not assumed.**
+  `tiff_page_count` walks the IFD chain (bounded, and it refuses to revisit an
+  offset, or a file pointing a directory at itself is a two-line denial of
+  service). A flatbed scanner's default output for a two-sided page is one
+  multi-page TIFF, and reporting it as a single page hands `check_limits` a
+  number that defeats the cap entirely. HEIF can hold several images too and
+  its box structure needs a real parser, so `DocumentOcr.read` *also* compares
+  the page count the service reports against the cap afterwards: more pages
+  than the local estimate, and stopped at the cap, means the rest is missing.
+- **Deleting a document deletes its transcription.** The OCR cache holds the
+  recipe's full text and is keyed on the file's content hash, which cannot be
+  recomputed once the bytes are gone - so `recipe_document.ocr_cache_blob`
+  records the path while they still exist, and `purge_document` removes it
+  alongside the blob and the chunks. Without it the transcription outlived the
+  file, the chunks and the row it belonged to, in the same container, with
+  nothing left to connect it to a deletion request. The path is recorded only
+  when the write actually succeeded; a path for a write that did not happen
+  reads as evidence the text is there.
+- **An image over the OCR size cap is refused at upload, not in the worker.**
+  A phone photo is routinely 3-8 MB and F0 refuses anything over 4 MB, so one
+  between that and `INGEST_MAX_UPLOAD_BYTES` (10 MB) would be accepted, stored,
+  queued and then certain to fail - exactly the asynchronous failure the
+  unsupported-type check beside it exists to avoid. Text files are not held to
+  that limit, because they never reach the service.
 - **Two of F0's limits live in the code, and one of them is dangerous.** F0
   refuses a file over 4 MB and **returns only the first two pages of any
   request**. The page cap is the one to understand: a 30-page scan would come

@@ -251,3 +251,104 @@ def test_the_cache_key_is_the_file_hash_not_its_name(ocr):
 
 def test_an_ocr_result_knows_whether_it_was_billed():
     assert OcrResult(text="x", page_count=1, mean_confidence=0.9).from_cache is False
+
+
+# --- confidence that nobody reported ----------------------------------------
+
+
+def test_no_word_confidences_is_unknown_rather_than_zero():
+    """`ocr_confidence` is nullable so that "no OCR ran" and "OCR read nothing
+    confidently" stay distinguishable. The same distinction has to hold one
+    level down, or a perfectly good document sorts to the top of any "which
+    photos were read badly" query."""
+    result = FakeAnalyzeResult([FakeOcrPage([])], content="4 eggs")
+    _text, _pages, confidence = extract_text(result)
+
+    assert confidence is None
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_confidence_survives_the_cache(client, di_settings, cache):
+    client.result = FakeAnalyzeResult([FakeOcrPage([])], content="4 eggs")
+    ocr = DocumentOcr(client, di_settings, cache_container=cache)
+
+    first = await ocr.read(PHOTO)
+    second = await ocr.read(PHOTO)
+
+    assert first.mean_confidence is None
+    assert second.mean_confidence is None
+
+
+# --- truncation the local parser could not predict ---------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_document_longer_than_it_claimed_is_refused_after_the_call(
+    client, di_settings, cache
+):
+    """The local parser's page count is exact for a PDF and a TIFF and a guess
+    of 1 for an HEIF, whose box structure needs a real parser. So the service's
+    own count is checked too: more pages than expected, and stopped at the
+    cap, means the rest of the document is missing - which is the failure the
+    cap exists to prevent."""
+    client.result = FakeAnalyzeResult([FakeOcrPage(["Carbonara"]), FakeOcrPage(["Tiramisu"])])
+    ocr = DocumentOcr(client, di_settings, cache_container=cache)
+
+    with pytest.raises(OcrNotPossible, match="at least 2 pages"):
+        await ocr.read(PHOTO, page_count=1)
+
+
+@pytest.mark.asyncio
+async def test_a_document_that_said_two_pages_and_read_two_is_fine(client, di_settings, cache):
+    """Exactly at the cap, and expected to be: a genuine two-page scan is
+    complete, not truncated."""
+    client.result = FakeAnalyzeResult([FakeOcrPage(["Carbonara"]), FakeOcrPage(["Tiramisu"])])
+    ocr = DocumentOcr(client, di_settings, cache_container=cache)
+
+    result = await ocr.read(PHOTO, page_count=2)
+
+    assert result.page_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_single_page_read_is_never_suspected_of_truncation(ocr):
+    assert (await ocr.read(PHOTO, page_count=1)).page_count == 1
+
+
+# --- knowing where the text was cached --------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_result_says_where_it_was_cached(ocr):
+    """Recorded on the row, because by the time a document is deleted its bytes
+    are gone and the content hash cannot be recomputed."""
+    result = await ocr.read(PHOTO)
+
+    assert result.cache_blob == f"ocr-cache/{content_hash(PHOTO)}.json"
+
+
+@pytest.mark.asyncio
+async def test_a_cache_hit_reports_the_same_path(ocr):
+    await ocr.read(PHOTO)
+    second = await ocr.read(PHOTO)
+
+    assert second.cache_blob == f"ocr-cache/{content_hash(PHOTO)}.json"
+
+
+@pytest.mark.asyncio
+async def test_an_uncached_read_reports_no_path(client, di_settings):
+    result = await DocumentOcr(client, di_settings, cache_container=None).read(PHOTO)
+
+    assert result.cache_blob is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cache_write_reports_no_path(ocr, cache, monkeypatch):
+    """A path recorded for a write that did not happen is a lie on the row."""
+
+    async def refuse(**_kwargs):
+        raise RuntimeError("storage is having a moment")
+
+    monkeypatch.setattr(cache, "upload_blob", refuse)
+
+    assert (await ocr.read(PHOTO)).cache_blob is None

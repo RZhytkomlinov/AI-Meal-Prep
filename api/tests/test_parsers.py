@@ -18,6 +18,7 @@ from rags.parsers import (
     parse_html,
     parse_text,
     sniff_extension,
+    tiff_page_count,
 )
 
 
@@ -144,7 +145,9 @@ JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 32
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 TIFF_LE = b"II*\x00" + b"\x00" * 32
 TIFF_BE = b"MM\x00*" + b"\x00" * 32
-BMP = b"BM" + b"\x00" * 32
+# A real BMP carries its own file size as a little-endian uint32 at offset 2,
+# and that - not the two letters "BM" - is what identifies one.
+BMP = b"BM" + (36).to_bytes(4, "little") + b"\x00" * 30
 WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 16
 HEIC = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00" + b"\x00" * 16
 
@@ -173,11 +176,84 @@ def test_an_heic_shared_as_a_jpg_is_still_read_as_an_heic():
     assert sniff_extension("IMG_4013.jpg", HEIC) == ".heic"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        b"BMW chili recipe\n- 2 eggs\n- 400g beef",
+        b"BMI-friendly lunches for the week",
+        b"BM",
+    ],
+)
+def test_text_beginning_bm_is_not_a_bitmap(text):
+    """ "BM" is two bytes, which is not a signature. Prose beginning with those
+    letters was classified as an image and sent to OCR: a page of the monthly
+    allowance spent on a readable .txt, which then failed as "this is an
+    image". A real BMP's own size field at offset 2 is the check that
+    distinguishes the two."""
+    assert sniff_extension("notes.txt", text) == ".txt"
+    assert parse("notes.txt", text).text == text.decode()
+
+
+def test_a_bitmap_whose_size_field_disagrees_is_not_trusted():
+    """Truncated, padded, or simply not a BMP. Either way it is not worth a
+    page."""
+    with pytest.raises(UnsupportedFileType):
+        sniff_extension("thing.bin", b"BM" + (999).to_bytes(4, "little") + b"\x00" * 30)
+
+
 def test_webp_needs_riff_at_the_front_too():
     """ "WEBP" at offset 8 is four bytes that any file may happen to hold; it
     only means WebP inside a RIFF container."""
     with pytest.raises(UnsupportedFileType):
         sniff_extension("thing.bin", b"XXXXXXXXWEBPmore")
+
+
+def _tiff(pages: int) -> bytes:
+    """A minimal little-endian TIFF with ``pages`` image file directories.
+
+    Each directory here holds zero entries, so it is two zero bytes followed by
+    the four-byte offset of the next - which is all ``tiff_page_count`` reads.
+    """
+    header_length = 8
+    directory_length = 6
+    body = b""
+    for index in range(pages):
+        start = header_length + index * directory_length
+        following = start + directory_length if index + 1 < pages else 0
+        body += (0).to_bytes(2, "little") + following.to_bytes(4, "little")
+    return b"II*\x00" + header_length.to_bytes(4, "little") + body
+
+
+@pytest.mark.parametrize("pages", [1, 2, 3, 12])
+def test_a_multi_page_tiff_reports_its_real_page_count(pages):
+    """A flatbed scanner's default output for a two-sided page is one
+    multi-page TIFF. Reporting it as a single page would hand the OCR limit
+    check a number that defeats it: the free tier returns the first two pages,
+    the document indexes as though it were whole, and an allergen on page three
+    does not exist."""
+    with pytest.raises(NeedsOcr) as caught:
+        parse("scan.tif", _tiff(pages))
+    assert caught.value.page_count == pages
+
+
+def test_an_unwalkable_tiff_falls_back_to_one_page():
+    """Not a crash and not a guess upwards: one page is what a single-page file
+    reports, and `DocumentOcr.read` checks the count the service returns
+    against its own cap afterwards."""
+    assert tiff_page_count(b"II*\x00" + (9999).to_bytes(4, "little")) == 1
+    assert tiff_page_count(b"II") == 1
+
+
+def test_a_tiff_whose_directories_loop_does_not_hang():
+    """A directory pointing at itself is a two-line denial of service
+    otherwise."""
+    looping = (
+        b"II*\x00"
+        + (8).to_bytes(4, "little")
+        + (0).to_bytes(2, "little")
+        + (8).to_bytes(4, "little")
+    )
+    assert tiff_page_count(looping) == 1
 
 
 def test_sniff_rejects_a_file_named_as_an_image_that_is_not_one():

@@ -165,9 +165,8 @@ class IngestionWorker:
 
             await crud.mark_processing(document.id)
 
-            # Bound now, because the lambda handed to the indexer below closes
-            # over it and `document` is attached to a session that the
-            # `async with` will close.
+            # Bound out so the callback below closes over a plain string
+            # rather than over an ORM object whose session this block owns.
             document_id = document.id
             indexer = self._get_indexer()
 
@@ -204,6 +203,7 @@ class IngestionWorker:
                 title=result.title,
                 ocr_pages=result.ocr_pages,
                 ocr_confidence=result.ocr_confidence,
+                ocr_cache_blob=result.ocr_cache_blob,
             )
 
         await self.queue.complete(received)

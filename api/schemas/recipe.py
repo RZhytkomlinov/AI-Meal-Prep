@@ -33,6 +33,8 @@ class RecipeDocumentOut(BaseModel):
     # non-zero value is the only way a client can tell that this recipe's text
     # was read off pixels, and `ocr_confidence` is how well.
     ocr_pages: int = 0
+    # None when no OCR ran, and also when the service returned no per-word
+    # confidences: "nothing to report" is not the same as "unreadable".
     ocr_confidence: float | None = None
     attempts: int = 0
     error: str | None = None

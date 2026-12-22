@@ -68,6 +68,9 @@ class IndexResult:
     # allergen guard is only as good as the ingredient line it read.
     ocr_pages: int = 0
     ocr_confidence: float | None = None
+    # Where the OCR'd text was cached, so that deleting this document can
+    # delete the transcription too.
+    ocr_cache_blob: str | None = None
 
 
 def safe_blob_name(filename: str) -> str:
@@ -209,8 +212,13 @@ class RecipeIndexer:
                     "file cannot be read - upload the recipe as text instead."
                 ) from needs_ocr
 
-            # Checked before the call so the two F0 limits are reported as the
-            # file's problem, which they are, rather than as a service error.
+            # The tier's limits are checked here rather than inside ``read``
+            # so that a file this tier cannot handle never reaches the `ocr`
+            # status: a 30-page scan is refused outright, instead of being
+            # announced as "reading your photo" for the instant before it
+            # fails. ``read`` checks them again, being a public method.
+            self.ocr.check_limits(content, page_count=needs_ocr.page_count)
+
             if on_ocr_start is not None:
                 await on_ocr_start()
             result = await self.ocr.read(content, page_count=needs_ocr.page_count)
@@ -337,12 +345,28 @@ class RecipeIndexer:
             titles=titles,
             ocr_pages=ocr_result.page_count if ocr_result else 0,
             ocr_confidence=ocr_result.mean_confidence if ocr_result else None,
+            ocr_cache_blob=ocr_result.cache_blob if ocr_result else None,
         )
 
-    async def purge_document(self, document_id: str, source_blob: str) -> int:
-        """Remove a document's chunks and its blob."""
+    async def purge_document(
+        self, document_id: str, source_blob: str, *, ocr_cache_blob: str | None = None
+    ) -> int:
+        """Remove a document's chunks, its blob, and its OCR transcription.
+
+        The cache entry matters as much as the file. It holds the recipe's full
+        text, keyed on the file's content hash - which cannot be recomputed
+        once the bytes are gone - so without the path recorded on the row it
+        would outlive everything it belonged to.
+
+        Deleting it may cost another user a re-read: the cache is keyed on
+        content, so two people who upload the same photograph share one entry.
+        That is the right trade. A cache miss costs a page; a transcription
+        that survives its own deletion is not a cost, it is a defect.
+        """
         removed = await self.delete_chunks_by_document(document_id)
         await self.delete_blob(source_blob)
+        if ocr_cache_blob:
+            await self.delete_blob(ocr_cache_blob)
         return removed
 
 

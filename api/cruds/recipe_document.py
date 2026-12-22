@@ -81,6 +81,7 @@ class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
         title: str | None,
         ocr_pages: int = 0,
         ocr_confidence: float | None = None,
+        ocr_cache_blob: str | None = None,
     ) -> None:
         await self.session.execute(
             update(RecipeDocument)
@@ -92,6 +93,7 @@ class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
                 title=title,
                 ocr_pages=ocr_pages,
                 ocr_confidence=ocr_confidence,
+                ocr_cache_blob=ocr_cache_blob,
                 error=None,
                 indexed_at=datetime.now(UTC).replace(tzinfo=None),
             )

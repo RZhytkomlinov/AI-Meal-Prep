@@ -93,13 +93,23 @@ class OcrNotPossible(ValueError):
 class OcrResult:
     text: str
     page_count: int
-    # Mean per-word confidence across every page, 0.0-1.0. Stored on the row
+    # Mean per-word confidence across every page, 0.0-1.0, or None when the
+    # response carried no per-word confidences at all. Stored on the row
     # because a 0.55 is the difference between "the model paraphrased" and
     # "the photo was blurry", and an allergen read off a blurry line is the
     # one failure mode of this feature that actually matters.
-    mean_confidence: float
+    #
+    # None rather than 0.0 for the absent case, for the same reason the column
+    # is nullable: "nothing to report" and "every word was unreadable" are
+    # different facts, and conflating them puts a perfectly good document at
+    # the top of any "which photos were read badly" list.
+    mean_confidence: float | None
     # True when this came out of the blob cache and cost nothing.
     from_cache: bool = False
+    # Where the text was cached, so that deleting the document can delete the
+    # transcription too. Recorded on the row rather than recomputed at delete
+    # time, because by then the file's bytes - and so its hash - are gone.
+    cache_blob: str | None = None
 
 
 def content_hash(content: bytes) -> str:
@@ -118,7 +128,7 @@ def _page_text(page: object) -> str:
     return "\n".join(line.content for line in lines if getattr(line, "content", ""))
 
 
-def extract_text(result: AnalyzeResult) -> tuple[str, int, float]:
+def extract_text(result: AnalyzeResult) -> tuple[str, int, float | None]:
     """Text, page count and mean word confidence from one analyse response."""
     pages = list(result.pages or [])
     page_texts = [_page_text(page) for page in pages]
@@ -135,7 +145,7 @@ def extract_text(result: AnalyzeResult) -> tuple[str, int, float]:
         for word in (getattr(page, "words", None) or [])
         if getattr(word, "confidence", None) is not None
     ]
-    mean = sum(confidences) / len(confidences) if confidences else 0.0
+    mean = sum(confidences) / len(confidences) if confidences else None
     return text, len(pages) or 1, mean
 
 
@@ -171,16 +181,23 @@ class DocumentOcr:
             # the worst case is one more page billed.
             logger.warning("Unreadable OCR cache entry for %s; re-reading", digest[:12])
             return None
+        raw_confidence = payload.get("mean_confidence")
         return OcrResult(
             text=payload.get("text", ""),
             page_count=int(payload.get("page_count", 1)),
-            mean_confidence=float(payload.get("mean_confidence", 0.0)),
+            mean_confidence=None if raw_confidence is None else float(raw_confidence),
             from_cache=True,
         )
 
-    async def _write_cache(self, digest: str, result: OcrResult) -> None:
+    async def _write_cache(self, digest: str, result: OcrResult) -> bool:
+        """True when the text is now in blob, so the caller can record where.
+
+        A path recorded for a write that did not happen would be a lie on the
+        row - harmless to the delete, which tolerates a missing blob, but a
+        reader would take it as evidence the transcription exists.
+        """
         if self.cache_container is None:
-            return
+            return False
         payload = json.dumps(
             {
                 "text": result.text,
@@ -200,6 +217,8 @@ class DocumentOcr:
             # The text is already in hand; failing to cache it costs money
             # later, not correctness now.
             logger.warning("Could not cache OCR text for %s", digest[:12])
+            return False
+        return True
 
     # --- the call -----------------------------------------------------------
 
@@ -234,6 +253,7 @@ class DocumentOcr:
         digest = content_hash(content)
         cached = await self._read_cache(digest)
         if cached is not None:
+            cached.cache_blob = self.cache_path(digest)
             logger.info(
                 "OCR cache hit for %s: %d page(s), %d chars",
                 digest[:12],
@@ -258,15 +278,31 @@ class DocumentOcr:
             ) from exc
 
         text, pages, confidence = extract_text(analysis)
+
+        # The service is the only authority on how many pages it actually read,
+        # and the count handed in above is an estimate from a local parser -
+        # exact for a PDF and a TIFF, a guess of 1 for an HEIF, whose box
+        # structure needs a real parser to walk. So if it read more pages than
+        # the estimate and stopped at the tier's cap, the estimate was wrong
+        # and the document may well be longer still. Indexing it would publish
+        # a truncated recipe as a whole one, which is the failure the cap
+        # exists to prevent, so it is refused here instead.
+        if pages > page_count and pages >= self.settings.max_pages:
+            raise OcrNotPossible(
+                f"This document turned out to hold at least {pages} pages, and OCR reads "
+                f"at most {self.settings.max_pages} on the current tier, so part of it "
+                "would be missing. Upload the pages you need separately."
+            )
+
         result = OcrResult(text=text, page_count=pages, mean_confidence=confidence)
         logger.info(
-            "OCR read %d page(s), %d chars, mean confidence %.2f",
+            "OCR read %d page(s), %d chars, mean confidence %s",
             result.page_count,
             len(result.text),
-            result.mean_confidence,
+            f"{result.mean_confidence:.2f}" if result.mean_confidence is not None else "n/a",
         )
-        if result.text.strip():
-            await self._write_cache(digest, result)
+        if result.text.strip() and await self._write_cache(digest, result):
+            result.cache_blob = self.cache_path(digest)
         return result
 
     async def aclose(self) -> None:

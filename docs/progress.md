@@ -21,7 +21,7 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 460 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Suite | 485 passing; `ruff check`, `ruff format --check` and `mypy` clean |
 | Branch | `main`, 16 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
@@ -109,6 +109,27 @@ returns **only the first two pages** of any request and refuses a file over
 back looking like a complete two-page document - indexed, green, and missing 28
 pages of ingredients, so an allergen on page nine would simply not exist. It is
 refused before the call, with a sentence saying what to do instead.
+
+**What the first review found**, all fixed in the same pull request and worth
+recording because four of the seven were about the same thing - trusting a
+number nobody had checked:
+
+- `BM` is a two-byte signature, so "BMW chili recipe" in a `.txt` was
+  classified as a bitmap and sent to OCR. A real BMP's own size field at offset
+  2 is now checked against the file's length.
+- A multi-page TIFF reported one page and so slipped past the page cap, which
+  is the precise failure the cap exists to prevent. `tiff_page_count` walks the
+  IFD chain, and `read` additionally checks the count the service reports back,
+  which covers HEIF as well.
+- Deleting a document left its OCR'd text in `ocr-cache/` for ever: the recipe's
+  full content, in the same container, with no row or chunk left to tie it to a
+  deletion request, and no way to recompute its content hash. The path is now
+  recorded on the row and purged with everything else.
+- A 4-10 MB photo was accepted, stored, queued and then guaranteed to fail,
+  which is the asynchronous failure the upload checks exist to avoid.
+- Plus: a mean confidence of `0.0` where the response carried no confidences at
+  all, which put good documents at the top of a "read badly" list; two comments
+  that described checks not where they said they were.
 
 **Still to do for this feature**, carried into PR 21 and 22: the browser-side
 downscale to 2048px (a phone photo is 3-8 MB and `prebuilt-read` gains nothing

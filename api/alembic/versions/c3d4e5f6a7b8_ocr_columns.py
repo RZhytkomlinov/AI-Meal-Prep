@@ -17,8 +17,16 @@ blurry photograph. Nullable rather than defaulted to zero: "no OCR ran" and
 "OCR ran and read nothing confidently" are different facts, and a 0.0 would
 conflate them.
 
-Additive and reversible. Both columns carry a server default so the rows
-already in the table take a value without a backfill.
+A third column, ``ocr_cache_blob``, records where the OCR'd text was cached.
+That is a deletion concern rather than a reporting one: the cache is keyed on
+the file's content hash, and by the time a document is deleted its bytes are
+gone, so the path has to have been written down while they existed. Without it
+the transcription - the recipe's full text - outlives the blob, the chunks and
+the row it belonged to.
+
+Additive and reversible. ``ocr_pages`` carries a server default so the rows
+already in the table take a value without a backfill; the other two are
+nullable, which is the same thing for them.
 """
 
 from __future__ import annotations
@@ -43,8 +51,13 @@ def upgrade() -> None:
         "recipe_document",
         sa.Column("ocr_confidence", sa.Float(), nullable=True),
     )
+    op.add_column(
+        "recipe_document",
+        sa.Column("ocr_cache_blob", sa.String(length=512), nullable=True),
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("recipe_document", "ocr_cache_blob")
     op.drop_column("recipe_document", "ocr_confidence")
     op.drop_column("recipe_document", "ocr_pages")

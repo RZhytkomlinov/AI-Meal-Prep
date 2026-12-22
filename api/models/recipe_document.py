@@ -90,6 +90,12 @@ class RecipeDocument(Base, TimestampMixin):
     # storing: a 0.55 says the photo was blurry, and an allergen read off a
     # blurry ingredient line is the one failure of this feature that matters.
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Where this document's OCR'd text was cached, so deleting the document
+    # deletes the transcription too. Without it the recipe's full text would
+    # outlive the file, the chunks and the row - the cache is keyed on the
+    # file's content hash, which cannot be recomputed once the bytes are gone,
+    # so it has to be written down here while they still exist.
+    ocr_cache_blob: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Text, not String: a traceback-derived message can be long, and

@@ -26,7 +26,7 @@ import html as html_module
 import io
 import re
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 import docx
 from pypdf import PdfReader
@@ -196,15 +196,55 @@ def parse_html(content: bytes) -> ParsedDocument:
 # --- images ----------------------------------------------------------------
 
 
+def tiff_page_count(content: bytes) -> int:
+    """Pages in a TIFF, by walking its chain of image file directories.
+
+    A flatbed scanner's default output for two sides of a page is one
+    multi-page TIFF, and claiming it is a single page would hand
+    ``DocumentOcr.check_limits`` a number that defeats the whole point of the
+    page cap: the service would return the first two pages, the document would
+    index as though it were whole, and an allergen on page three would not
+    exist. Walking the IFD chain needs no new dependency - a TIFF is a header,
+    an offset, and a linked list of directories, each ending in the offset of
+    the next or in zero.
+
+    Returns 1 if the structure cannot be followed, which is the same answer a
+    single-page file gives and leaves the post-call check below to catch it.
+    """
+    if len(content) < 8:
+        return 1
+    byteorder: Literal["little", "big"] = "little" if content.startswith(b"II") else "big"
+    offset = int.from_bytes(content[4:8], byteorder)
+    pages = 0
+    seen: set[int] = set()
+    # Bounded: a malformed or hostile file must not spin here, and nothing
+    # this project accepts has thousands of pages.
+    while 0 < offset < len(content) - 2 and offset not in seen and pages < 1000:
+        seen.add(offset)
+        entries = int.from_bytes(content[offset : offset + 2], byteorder)
+        pages += 1
+        next_offset_at = offset + 2 + entries * 12
+        if next_offset_at + 4 > len(content):
+            break
+        offset = int.from_bytes(content[next_offset_at : next_offset_at + 4], byteorder)
+    return max(pages, 1)
+
+
 def parse_image(content: bytes) -> ParsedDocument:
     """A photo or a scan: all text, no characters.
 
     There is nothing to decode locally, so this exists to be *recognised* -
     ``sniff_extension`` routes images here, and this says what has to happen
     next. Pillow is deliberately not a dependency: nothing here needs to open
-    the pixels, only to know that they are pixels.
+    the pixels, only to know that they are pixels, and how many of them there
+    are.
     """
-    raise NeedsOcr("This is an image, so its text has to be read by OCR", page_count=1)
+    # JPEG, PNG, BMP and WebP hold one image. TIFF is a container and
+    # routinely holds several, so it is counted rather than assumed; HEIF can
+    # too, but its box structure needs a real parser, which is why
+    # ``DocumentOcr.read`` also checks the page count the service reports back.
+    pages = tiff_page_count(content) if content[:4] in (b"II*\x00", b"MM\x00*") else 1
+    raise NeedsOcr("This is an image, so its text has to be read by OCR", page_count=pages)
 
 
 # --- dispatch --------------------------------------------------------------
@@ -261,7 +301,6 @@ _MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", ".png"),
     (b"II*\x00", ".tif"),
     (b"MM\x00*", ".tif"),
-    (b"BM", ".bmp"),
 )
 
 # Container formats whose marker is not at offset 0. RIFF and ISO-BMFF both
@@ -279,8 +318,27 @@ _MAGIC_AT_OFFSET: tuple[tuple[int, bytes, str], ...] = (
 )
 
 
+def _is_bmp(content: bytes) -> bool:
+    """BMP's signature is two bytes, which is not a signature.
+
+    "BM" matches any text beginning with those letters - "BMW chili",
+    "BMI-friendly lunches" - and a wrong answer here is expensive in both
+    directions: a readable .txt gets sent to OCR, spending a page of the
+    monthly allowance, and then fails as "this is an image". So the 4-byte
+    little-endian file size at offset 2, which a real BMP carries and prose
+    does not, is checked as well. A header-only file is not a picture either,
+    hence the floor.
+    """
+    if not content.startswith(b"BM") or len(content) < 14:
+        return False
+    declared_size = int.from_bytes(content[2:6], "little")
+    return declared_size == len(content)
+
+
 def _magic_extension(content: bytes) -> str | None:
     """The extension this file's bytes claim, or None if nothing recognises them."""
+    if _is_bmp(content):
+        return ".bmp"
     for magic, extension in _MAGIC:
         if content.startswith(magic):
             return extension

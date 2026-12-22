@@ -23,7 +23,12 @@ from models.user import User
 from observability.logger import logger
 from rags.indexer import RecipeIndexer, safe_blob_name
 from rags.ingestion_queue import IngestionMessage, QueueBackend
-from rags.parsers import SUPPORTED_EXTENSIONS, UnsupportedFileType, sniff_extension
+from rags.parsers import (
+    IMAGE_EXTENSIONS,
+    SUPPORTED_EXTENSIONS,
+    UnsupportedFileType,
+    sniff_extension,
+)
 
 
 class UploadTooLarge(ValueError):
@@ -66,7 +71,21 @@ class RecipeService:
 
         # Reject an unsupported type now, at the point the user can act on it,
         # rather than letting the worker fail asynchronously.
-        sniff_extension(filename, content)
+        extension = sniff_extension(filename, content)
+
+        # Same reasoning, for the one case the generic limit above does not
+        # cover. A phone photo is routinely 3-8 MB, and OCR refuses anything
+        # over `document_intelligence.max_bytes` - 4 MB on the free tier -
+        # so an image between the two limits is accepted here, written to blob,
+        # queued, and then guaranteed to fail in the worker. Everything needed
+        # to know that is already in hand, so say so now.
+        ocr_limit = self.settings.document_intelligence.max_bytes
+        if extension in IMAGE_EXTENSIONS and len(content) > ocr_limit:
+            raise UploadTooLarge(
+                f"This photo is {len(content) / 1_048_576:.1f} MB and text can only be "
+                f"read from images up to {ocr_limit / 1_048_576:.0f} MB. Take the photo "
+                "again at a lower resolution, or upload the recipe as text."
+            )
 
         safe_name = safe_blob_name(filename)
         blob_path = f"{user.id}/{safe_name}"
@@ -149,7 +168,9 @@ class RecipeService:
         merely stale, whereas chunks with no row are invisible and
         undeletable through the API.
         """
-        removed = await self.indexer.purge_document(document.id, document.source_blob)
+        removed = await self.indexer.purge_document(
+            document.id, document.source_blob, ocr_cache_blob=document.ocr_cache_blob
+        )
         await self.crud.delete(document)
         logger.info("Deleted document %s (%d chunks)", document.id, removed)
         return removed

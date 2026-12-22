@@ -369,3 +369,48 @@ async def test_a_message_past_the_attempt_limit_is_given_up_on(
 
     assert document.status == IngestionStatus.FAILED.value
     assert len(queue.completed) == 1
+
+
+async def test_the_row_records_where_the_transcription_was_cached(
+    settings, queue, search, container, session, user, ocr_client
+):
+    """So that deleting the document can delete the recipe's text too."""
+    document = await _row(
+        session, user, filename="IMG_4013.jpg", content=PHOTO, container=container
+    )
+    ocr = DocumentOcr(ocr_client, settings.document_intelligence, cache_container=container)
+    worker = _worker(settings, queue, search, container, session, ocr=ocr)
+
+    await worker._handle(_received(document))
+    await session.refresh(document)
+
+    assert document.ocr_cache_blob is not None
+    assert document.ocr_cache_blob in container.blobs
+
+
+async def test_a_scan_too_long_for_the_tier_never_reaches_the_ocr_status(
+    settings, queue, search, container, session, user, ocr_client, monkeypatch
+):
+    """Refused before the row is announced as "reading your photo", so a client
+    polling at the wrong moment never reports progress on a document that was
+    turned away before anything was read."""
+    monkeypatch.setitem(PARSERS, ".pdf", lambda _content: ParsedDocument(text="", page_count=30))
+    document = await _row(
+        session, user, filename="cookbook.pdf", content=b"%PDF-1.7 scan", container=container
+    )
+    ocr = DocumentOcr(ocr_client, settings.document_intelligence, cache_container=container)
+    worker = _worker(settings, queue, search, container, session, ocr=ocr)
+
+    seen: list[str] = []
+    original = RecipeDocumentCRUD.mark_reading
+
+    async def record(self, document_id: str) -> None:
+        seen.append(document_id)
+        await original(self, document_id)
+
+    monkeypatch.setattr(RecipeDocumentCRUD, "mark_reading", record)
+    await worker._handle(_received(document))
+    await session.refresh(document)
+
+    assert seen == []
+    assert document.status == IngestionStatus.FAILED.value
