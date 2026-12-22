@@ -164,6 +164,18 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   a build to forget. `AZURE_REDIRECT_URI` must still be registered as a SPA
   redirect URI by hand; Terraform holds no Graph permissions, and an
   unregistered one fails with AADSTS50011.
+- **A header a browser must read needs `expose_headers`.** Setting one is not
+  the same as letting a cross-origin page read it: `fetch` exposes only the
+  CORS-safelisted response headers, so without
+  `expose_headers=["X-Request-Id", "Retry-After"]` on `CORSMiddleware` the UI
+  reads `null` for both - the 429's `Retry-After`, and the request id that the
+  whole "quote this one string and we can find every log line" story depends
+  on. It cannot be caught locally, where the two are usually the same origin,
+  and curl never sees the problem at all. Add a header for a client to act on,
+  and add it here in the same change.
+  `test_the_two_headers_a_browser_is_meant_to_read_are_exposed` is the
+  regression test, and it must assert on a **real** response: the header rides
+  on that, not on the preflight.
 - **A list-typed setting must arrive as JSON.** `cors_origins` is the only
   one, and pydantic-settings parses any complex type out of the environment as
   JSON - so `CORS_ORIGINS=https://ui.example.net` is not a one-element list, it
@@ -718,7 +730,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 583 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 584 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

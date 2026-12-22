@@ -21,7 +21,7 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 583 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Suite | 584 passing; `ruff check`, `ruff format --check` and `mypy` clean |
 | Branch | `main`, 19 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
@@ -522,13 +522,43 @@ lines above; and `accessToken` returned an empty string while an auth redirect
 was still pending, which can send one `Authorization: Bearer ` and show advice
 about a misconfigured scope for an ordinary consent prompt.
 
+**What the second review found: the deployed-only bug.** `x-request-id` and
+`retry-after` both come back `null` from a cross-origin page. `fetch` exposes
+only the CORS-safelisted response headers, and `main.py` configured
+`CORSMiddleware` with origins, credentials, methods and request headers but no
+`expose_headers` - so the 429 hint rendered "retry after nulls" and the request
+id never appeared. It works locally and from curl, which is exactly how this
+survives: the deployed UI is the first cross-origin client this API has ever
+had. It matters past cosmetics, because `exceptions/handlers.py` sets that
+header so "a user can quote the one string that finds every log line for their
+request", and from a browser they could not.
+`test_the_two_headers_a_browser_is_meant_to_read_are_exposed` pins it, and
+writing that test caught a second version of the same mistake: the assertion
+was on a preflight at first, and `Access-Control-Expose-Headers` rides on the
+real response, not the `OPTIONS`.
+
+Three more. Polling cost **two** requests a tick - the document and a full
+table refresh - which is 60 a minute against an allowance of 120, and nothing
+stopped a second upload starting a second loop: two loops are at the cap, three
+are over it, and both wrote to the same status line. The table is refreshed
+only when the status changes now, and one poller at a time owns it. The upload
+button was the one long-running control on the page that did not disable
+itself, so a double-click on a slow connection meant two blobs, two queue
+messages and two pages of F0's ~500 a month. And the downscale's format
+allowlist named jpeg, png and webp while the file input accepts BMP and TIFF
+too, so a 9 MB bitmap Chrome can decode went up untouched and came back a 413;
+`createImageBitmap` already answers that question, and its `catch` is the
+fallback the list was duplicating.
+
 **What is verified and what is not.** The page was served and driven in a real
 browser. Both fixed paths were checked against payloads in the server's own
 shapes: a `WeekPlan` renders its days, meals, prep times, ingredients with
 units, notes and summary, and says "No meal planned" for an empty day; an
 edited quantity goes up as a complete `GroceryList` with `quantity: 500` as a
 number and every other field intact, while an untouched list goes up as
-`{"action": "approve"}`. Nothing here has yet talked to a running API or
+`{"action": "approve"}`. After the second review: an upload that takes three
+clicks sends **one** request, and a poll that crosses one status change makes
+three document GETs and two table refreshes rather than three of each. Nothing here has yet talked to a running API or
 completed a sign-in - that is PR 21, which is also where the redirect URI gets
 registered by hand.
 

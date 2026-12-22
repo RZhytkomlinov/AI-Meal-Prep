@@ -311,16 +311,22 @@ async function saveAllergies(event) {
 
 /* -- uploads ----------------------------------------------------------- */
 
-const IMAGE_TYPES = /^image\/(jpeg|png|webp)$/;
+// Anything the browser calls an image. Not a list of formats: `createImageBitmap`
+// below already answers "can I decode this", and a hand-kept list only gets it
+// wrong - BMP and TIFF are in this page's own file input and Chrome decodes
+// BMP perfectly well, so naming jpeg/png/webp meant a 9 MB bitmap went up
+// undownscaled and came back a 413 for no reason.
+const IMAGE_TYPES = /^image\//;
 
 /**
  * Shrink a photo in the browser so F0 Document Intelligence will accept it.
  *
- * Returns the original file untouched for anything that is not a canvas-
- * encodable image - a PDF, a .docx, a HEIC the browser cannot decode - because
- * re-encoding those either loses the text layer or silently produces a blank
- * canvas. A HEIC from an iPhone is therefore still subject to the API's 4 MB
- * refusal, which is the honest outcome: this cannot fix what it cannot decode.
+ * Returns the original file untouched for anything the browser cannot decode -
+ * a PDF, a .docx, a HEIC on a browser without the codec - because the point is
+ * to make a photo smaller, not to re-encode a document: a PDF turned into an
+ * image loses its text layer and starts costing OCR pages it never needed. A
+ * file that fails to decode is sent as it is and may still be refused, which
+ * is the honest outcome: this cannot fix what it cannot read.
  */
 async function downscaleImage(file) {
   if (!IMAGE_TYPES.test(file.type)) {
@@ -413,6 +419,7 @@ async function withUploadStatus(action) {
 }
 
 async function retryDocument(id) {
+  stopPolling();
   await api(`/recipes/${encodeURIComponent(id)}/retry`, { method: "POST" });
   setStatus("upload-status", "Queued again.", "ok");
   await pollDocument(id);
@@ -424,12 +431,34 @@ async function deleteDocument(id) {
   await listDocuments();
 }
 
-/** Poll one document until it reaches a terminal status, refreshing the table. */
+// The document currently being polled. One poller at a time: a second upload,
+// or Retry while the first is still going, would otherwise run two loops that
+// both write this page's one status line - and double the request rate, which
+// at two requests a tick is already 60 a minute against an allowance of 120.
+let pollingId = null;
+
+/**
+ * Poll one document until it reaches a terminal status.
+ *
+ * The table is refreshed only when the status actually changes, not on every
+ * tick. That halves the request rate, and the per-document GET is what says
+ * when there is anything new to show anyway.
+ */
 async function pollDocument(id) {
+  pollingId = id;
   const started = Date.now();
+  let lastStatus = null;
   while (Date.now() - started < POLL_TIMEOUT_MS) {
+    if (pollingId !== id) {
+      // Something else took over - a newer upload, or a retry. Stop quietly
+      // rather than fighting it for the status line.
+      return null;
+    }
     const document_ = await api(`/recipes/${encodeURIComponent(id)}`);
-    await listDocuments();
+    if (document_.status !== lastStatus) {
+      lastStatus = document_.status;
+      await listDocuments();
+    }
     if (TERMINAL_STATUSES.has(document_.status)) {
       if (document_.status === "indexed") {
         const how = document_.ocr_pages
@@ -448,6 +477,7 @@ async function pollDocument(id) {
           "error",
         );
       }
+      pollingId = null;
       return document_;
     }
     setStatus(
@@ -462,6 +492,11 @@ async function pollDocument(id) {
   return null;
 }
 
+/** Stop whatever is being polled, so a new upload owns the status line. */
+function stopPolling() {
+  pollingId = null;
+}
+
 async function upload(event) {
   event.preventDefault();
   const input = $("upload-input");
@@ -469,6 +504,14 @@ async function upload(event) {
   if (!chosen) {
     return;
   }
+  // The gap between this click and the 202 covers a downscale, a
+  // multi-megabyte POST and the server storing a blob - seconds on a phone,
+  // during which the button looks like it did nothing. A second click is two
+  // blobs, two queue messages and, for a photo, two pages of a monthly
+  // allowance of about 500. `#agent-run` and `#approve` already do this.
+  const button = $("upload-submit");
+  button.disabled = true;
+  stopPolling();
   setStatus("upload-status", "Preparing...");
   try {
     const file = await downscaleImage(chosen);
@@ -487,9 +530,14 @@ async function upload(event) {
     form.append("visibility", $("upload-public").checked ? "public" : "private");
     const accepted = await api("/recipes/upload", { method: "POST", body: form });
     input.value = "";
+    // Re-enabled before the poll, not after it: the upload is done, and the
+    // next one is allowed to interrupt this one's progress reporting.
+    button.disabled = false;
     await pollDocument(accepted.document.id);
   } catch (error) {
     setStatus("upload-status", error.message, "error");
+  } finally {
+    button.disabled = false;
   }
 }
 
