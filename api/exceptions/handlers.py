@@ -56,6 +56,35 @@ def _headers(request: Request) -> dict[str, str]:
     return {"x-request-id": request_id} if request_id != UNSET else {}
 
 
+# Headers that describe the *body* of the response they came from, and
+# therefore must not travel to a different body.
+_BODY_HEADERS = frozenset({"content-length", "content-type"})
+
+
+def _carried_headers(response: JSONResponse) -> dict[str, str]:
+    """The exception's own headers, taken off the response FastAPI built, with
+    the ones that describe its body left behind.
+
+    This is the subtle part, and it was wrong for three weeks. An
+    ``HTTPException`` can carry headers a client acts on - ``WWW-Authenticate``
+    on a 401, ``Retry-After`` on a 429 - so they have to be copied over.
+    ``Content-Length`` is not one of them: it belongs to FastAPI's
+    ``{"detail": ...}``, while the body returned here adds ``request_id`` and is
+    longer. Starlette's ``init_headers`` only computes a ``content-length`` when
+    the caller supplied none, so handing it a stale one made it stick - and
+    ``Content-Type`` likewise, which ``JSONResponse`` sets for itself.
+
+    Nothing caught it because the ASGI test client does not enforce the header.
+    A real server does: h11 refuses the extra bytes, so **every**
+    ``HTTPException`` response went out declaring a length it did not send,
+    with the body dropped. A 404 on the deployed API answered
+    ``content-length: 22`` and nothing at all.
+    """
+    return {
+        name: value for name, value in response.headers.items() if name.lower() not in _BODY_HEADERS
+    }
+
+
 async def handle_http_exception(request: Request, exc: Exception) -> JSONResponse:
     """An HTTPException, with the id added to the body FastAPI would return."""
     # Starlette types every handler as taking `Exception`; narrowing with a
@@ -73,7 +102,7 @@ async def handle_http_exception(request: Request, exc: Exception) -> JSONRespons
         return JSONResponse(
             status_code=exc.status_code,
             content=_body(request, exc.detail),
-            headers={**dict(response.headers), **_headers(request)},
+            headers={**_carried_headers(response), **_headers(request)},
         )
     # 304 and 204 carry no body; returning one would be a protocol error.
     return response  # type: ignore[return-value]

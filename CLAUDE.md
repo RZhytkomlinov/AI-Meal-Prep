@@ -183,6 +183,41 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   strings. Settings treat every key as optional; `uses_key` picks the path.
 - **Routers stay thin.** Validation and HTTP concerns only; logic goes in
   `services/`.
+- **Rate limits are keyed on the user, checked in a dependency, and counted in
+  the process.** `rate_limiting.py` holds a sliding window per
+  `(policy, principal)`; `dependencies/rate_limit_deps.py` turns a refusal into
+  a 429 with `Retry-After`. Three things about it are deliberate and easy to
+  undo by accident. It keys on the Entra **`oid`**, not `sub` and not the IP -
+  `sub` is pairwise per application, so the same person through a second client
+  would get a second allowance, and an IP is a corporate NAT at one end and a
+  phone changing cells at the other. It is a **dependency, not middleware**,
+  because middleware runs before FastAPI resolves anything and so has no
+  validated principal - only a token it would have to validate itself, or a
+  forgeable claim, and a limit on a forgeable value is not a limit. And it
+  declares `get_token_claims` rather than `get_current_user`, so a request
+  about to be refused opens no database session. Refused requests are **not
+  recorded**: counting them would let a client hammering the endpoint hold its
+  own window open indefinitely and make every `Retry-After` it was handed a
+  lie. `main.py` attaches the default allowance per router, which is where to
+  read "what is limited"; the expensive one is attached per route, where the
+  cost is - four of them, pinned by
+  `test_which_routes_are_expensive_is_pinned`, because a costly route added
+  later with no dependency is capped only by the general allowance and nothing
+  else would notice. `/agent/resume` is the one route that charges *itself*,
+  through `get_expensive_rate_limit_charge`: it serves two halves of a run that
+  cost nothing like each other, and only the body says which. A grocery
+  decision regenerates nothing and must stay reachable, or a user is refused
+  the step that finishes work they have already paid for and the checkpointed
+  plan is uncollectable; a clarification answer re-enters the generate node and
+  is the same spend as `/agent/run`. The two search routes are a deliberate
+  exception the other way: they embed the query, so they do spend, but three
+  orders of magnitude less than a run. The counters are per replica and `api_max_replicas` is 2, so the
+  real ceiling is 2x the configured number - accepted, because the point is to
+  cap what one signed-in user can spend on tokens and OCR pages, not to meter a
+  product. `RateLimiter` has one method so a Redis-backed one can replace it
+  without touching a route. `/health` is never limited: Container Apps drops a
+  replica out of the load balancer on a failed readiness probe, so limiting it
+  would turn a burst into an outage.
 - **FastMCP binds `127.0.0.1:8000` unless told otherwise.** It reads
   `FASTMCP_HOST` and `FASTMCP_PORT` from the environment, and the servers are
   built with `FastMCP(name, stateless_http=True)`, which passes neither. In a
@@ -226,6 +261,26 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   never passes through the middleware's send wrapper. The wrapper therefore
   only adds the header if nobody set it - otherwise it reads `<id>, <id>`.
   `test_an_unhandled_error_is_opaque_but_traceable` is the regression test.
+- **An error response must not inherit the `Content-Length` of the body it
+  replaces, and the test client will not tell you.**
+  `handle_http_exception` takes the response FastAPI built, adds `request_id`
+  to the body and copies the original's headers over - which it has to, because
+  an `HTTPException` can carry `WWW-Authenticate` or `Retry-After` that a
+  client acts on. `Content-Length` came with them, describing the shorter
+  `{"detail": ...}`, and Starlette's `init_headers` only computes one when the
+  caller supplied none, so the stale value stuck. Under the ASGI test client
+  nothing enforces it: the suite parsed those bodies happily for three weeks.
+  Under uvicorn, h11 refuses the extra bytes and sends **no body at all** - a
+  404 on the deployed API answered `content-length: 22` and zero bytes, so
+  every 401, 403, 404, 409, 413 and 429 it ever returned was a header with
+  nothing behind it. 422 escaped, because `handle_validation_error` passes only
+  its own headers. `_carried_headers` now drops `content-length` and
+  `content-type`, and
+  `test_the_429_declares_the_length_it_actually_sends` is the regression test -
+  asserting on the header rather than on a parse failure, precisely because the
+  test client would not fail. The general lesson is the one this repository
+  keeps relearning from the other direction: **a green suite against an
+  in-process transport is not evidence about HTTP.** Probe a real server.
 - Timestamps use `models.base.utcnow()`, which compiles per dialect, so the
   schema still builds on SQLite in tests.
 - Tests must not touch the network. `tests/conftest.py` points
@@ -500,8 +555,9 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 
 ## State of play
 
-Phases 0 (foundation), 1 (retrieval) and 2 (agent correctness) are done.
-**Phase 4 is done but for per-user rate limiting.** All three layers are
+Phases 0 (foundation), 1 (retrieval), 2 (agent correctness) and **4 (ship
+it) are done** - per-user rate limiting, the last item, landed 2026-12-22
+(#18). All three layers are
 applied, keep their state in Blob Storage; CI runs lint, types and tests on
 every push and pull request; logs are structured JSON correlated by request
 id and exported to Application Insights; and the deploy workflow
@@ -534,10 +590,11 @@ the UI has to be built from
 `terraform -chdir=terraform/app output -raw ui_env_fragment`. The UI has
 never been built or deployed.
 
-The only other thing left in Phase 4 is per-user rate limiting, keyed on the
-Entra `oid` rather than the IP. Phase 3 has tracing (Langfuse, #15) and keyless
-deployments, and is short Content Safety, offline agent evals and versioned
-prompts. **Phase 5's code landed 2026-12-22** (#17): photo and scanned-PDF
+**Phase 4 closed on 2026-12-22** with per-user rate limiting (#18), keyed on
+the Entra `oid` rather than the IP; the conventions section above says why
+each of its three design choices is the way it is. Phase 3 has tracing
+(Langfuse, #15) and keyless deployments, and is short Content Safety, offline
+agent evals and versioned prompts. **Phase 5's code landed 2026-12-22** (#17): photo and scanned-PDF
 upload through Document Intelligence `prebuilt-read`, called from the worker,
 with born-digital PDFs never reaching it. What is left of it is the
 browser-side downscale and applying the account so the deployed worker has an
@@ -552,7 +609,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 460 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 542 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
@@ -892,9 +949,9 @@ has not changed.
   deploy identity and the platform apply, #12 the OIDC subject and the UI's
   app registration, #13 the notes after #12, #14 what the first `app/` apply
   turned up, #15 Langfuse tracing on its own `TracerProvider`, #16 the UI
-  pointed at the auth endpoint that exists. (#17, this one, reads photos and
-  scanned PDFs with Document Intelligence.) `docs/progress.md` lists the six
-  that follow it. Branch from a freshly
+  pointed at the auth endpoint that exists, #17 photos and scanned PDFs read
+  with Document Intelligence. (#18, this one, rate-limits per user.)
+  `docs/progress.md` lists the five that follow it. Branch from a freshly
   fetched `origin/main`; merges are squashes, so see the convention above
   before stacking anything.
   Because the repository is public, nothing private belongs in it: the

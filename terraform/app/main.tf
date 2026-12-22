@@ -403,6 +403,23 @@ resource "azurerm_container_app" "api" {
             MCP_NUTRITION_URL = "https://${azurerm_container_app.mcp["nutrition"].ingress[0].fqdn}/mcp"
             MCP_PANTRY_URL    = "https://${azurerm_container_app.mcp["pantry"].ingress[0].fqdn}/mcp"
             MCP_GROCERY_URL   = "https://${azurerm_container_app.mcp["grocery"].ingress[0].fqdn}/mcp"
+
+            # Rate limiting, on only here: this is the one app with an
+            # internet-facing ingress and the only one that sees a user token.
+            #
+            # The counters are per process, and `api_max_replicas` is 2, so a
+            # caller unlucky enough to be load-balanced across both replicas
+            # gets up to twice the allowance. That is the accepted trade - a
+            # shared counter means Redis or Cosmos on the request path, for a
+            # demo API whose actual protection is that every route needs an
+            # Entra token. The numbers are set with the 2x in mind: the point
+            # is to cap what one signed-in user can spend on LLM calls and OCR
+            # pages, not to meter traffic precisely.
+            RATE_LIMIT_ENABLED                  = "true"
+            RATE_LIMIT_DEFAULT_REQUESTS         = "120"
+            RATE_LIMIT_DEFAULT_WINDOW_SECONDS   = "60"
+            RATE_LIMIT_EXPENSIVE_REQUESTS       = "10"
+            RATE_LIMIT_EXPENSIVE_WINDOW_SECONDS = "300"
           },
         )
 

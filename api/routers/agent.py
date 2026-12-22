@@ -25,7 +25,7 @@ graph:
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -39,6 +39,10 @@ from agent.persistence import recall
 from agent.state import MealPlanState
 from dependencies.auth_deps import get_current_user
 from dependencies.db_deps import get_agent_store, get_graph
+from dependencies.rate_limit_deps import (
+    enforce_expensive_rate_limit,
+    get_expensive_rate_limit_charge,
+)
 from dependencies.recipe_deps import get_recipe_retriever
 from dependencies.service_deps import get_agent_context_repo
 from models.user import User
@@ -223,7 +227,15 @@ async def _persist(
         logger.exception("Could not persist the run for user %s", user.id)
 
 
-@router.post("/run", response_model=RunResponse, summary="Start a planning run")
+@router.post(
+    "/run",
+    response_model=RunResponse,
+    # A run is the expensive half: several LLM calls, and a retry of the
+    # generate node on every guard rejection. `/resume` deliberately does not
+    # carry this - see the note on it below.
+    dependencies=[Depends(enforce_expensive_rate_limit)],
+    summary="Start a planning run",
+)
 async def run_agent(
     payload: RunRequest,
     user: User = Depends(get_current_user),
@@ -249,6 +261,15 @@ async def run_agent(
     return _to_response(payload.session_id, result)
 
 
+# No expensive-allowance dependency on the decorator, because this one route
+# serves two halves of the run that cost nothing like each other, and the body
+# says which. A grocery decision continues a run already paid for and
+# regenerates nothing; a clarification answer re-enters the generate node and
+# spends LLM tokens, the same as /run. Rationing both would refuse somebody the
+# step that *finishes* work they have already spent tokens on, leaving a
+# checkpointed plan they cannot collect; rationing neither would leave a
+# generating path capped only by the general 120-a-minute allowance. So the
+# handler charges itself below, once it knows which it has.
 @router.post("/resume", response_model=RunResponse, summary="Resume a suspended run")
 async def resume_agent(
     payload: ResumeRequest,
@@ -256,6 +277,7 @@ async def resume_agent(
     context_repo: AgentContextRepository = Depends(get_agent_context_repo),
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
     graph: CompiledStateGraph = Depends(get_graph),
+    charge_expensive: Callable[[], None] = Depends(get_expensive_rate_limit_charge),
 ) -> RunResponse:
     """Continue after a grocery review or a clarifying question."""
     try:
@@ -264,6 +286,12 @@ async def resume_agent(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
+
+    # Raises 429, with the same headers and message a route dependency would.
+    # After resume_value(), so a request that names neither kind is a 422 and
+    # costs nothing; before ainvoke, which is what actually spends.
+    if payload.clarification is not None:
+        charge_expensive()
 
     config = _run_config(user, payload.session_id, retriever)
 
@@ -281,7 +309,12 @@ async def resume_agent(
     return _to_response(payload.session_id, result)
 
 
-@router.post("/stream", summary="Start a planning run, streamed over SSE")
+@router.post(
+    "/stream",
+    # Same work as `/run`, plus a held-open connection while it spends.
+    dependencies=[Depends(enforce_expensive_rate_limit)],
+    summary="Start a planning run, streamed over SSE",
+)
 async def stream_agent(
     payload: RunRequest,
     user: User = Depends(get_current_user),

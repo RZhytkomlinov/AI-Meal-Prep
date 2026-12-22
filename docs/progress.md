@@ -21,17 +21,17 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 506 passing; `ruff check`, `ruff format --check` and `mypy` clean |
-| Branch | `main`, 16 pull requests merged |
+| Suite | 542 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Branch | `main`, 17 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
 | UI | Static Web App exists, has never been built or deployed |
 | Standing cost | ACR Basic, $0.1666/day. Everything else is free-tier or scale-to-zero. |
 
-**Phases 0, 1, 2 and 4 are done** but for per-user rate limiting. **Phase 3**
-has tracing and keyless deployments and is missing Content Safety, offline
-agent evals and versioned prompts. **Phase 5** - photo and scanned-PDF upload -
-is in progress; see below.
+**Phases 0, 1, 2 and 4 are done.** **Phase 3** has tracing and keyless
+deployments and is missing Content Safety, offline agent evals and versioned
+prompts. **Phase 5** - photo and scanned-PDF upload - has landed its code and
+is waiting on a Terraform apply and the browser-side downscale; see below.
 
 ---
 
@@ -42,8 +42,8 @@ before merging.
 
 | # | What | State |
 |---|---|---|
-| 17 | **Document extraction**: photos and scanned PDFs through Document Intelligence (Phase 5) | in review |
-| 18 | Per-user rate limiting keyed on the Entra subject (finishes Phase 4) | not started |
+| 17 | **Document extraction**: photos and scanned PDFs through Document Intelligence (Phase 5) | **merged** 2026-12-22, `a300a61` |
+| 18 | **Per-user rate limiting** keyed on the Entra object id (finishes Phase 4) | in review |
 | 19 | Content Safety on user input and on retrieved recipe chunks (Phase 3) | not started |
 | 20 | Versioned prompts and offline agent evals (finishes Phase 3) | not started |
 | 21 | A UI that actually exercises the API: sign in, upload a photo, plan a week | not started |
@@ -155,6 +155,117 @@ of the six were consequences the first round had not followed far enough:
 downscale to 2048px (a phone photo is 3-8 MB and `prebuilt-read` gains nothing
 above roughly 2000px on the long edge, so this is what keeps uploads inside
 F0's 4 MB), and applying the Terraform so the deployed worker has an endpoint.
+
+---
+
+## PR 18 - per-user rate limiting (closes Phase 4)
+
+**What it does.** Every route that costs money now has an allowance per
+signed-in person. Two policies: a general one on every authenticated router
+(120 requests a minute), and a narrower one on top of it for the routes that
+spend money per call - `POST /agent/run`, `/agent/stream`, `/agent/resume`,
+`POST /recipes/upload` and `POST /recipes/{id}/retry` (10 per five minutes).
+`/health` is exempt, because Container Apps drops a replica out of the load
+balancer on a failed readiness probe: limiting the probe would turn a burst of
+traffic into no traffic at all.
+
+**Three decisions, each of which could plausibly have gone the other way.**
+
+- **Keyed on the Entra `oid`, not `sub`, and not the IP.** The IP half is
+  obvious - a corporate NAT puts a thousand people behind one address and a
+  phone changes address between the lift and the street. The `sub` half is the
+  one worth recording: `sub` is *pairwise*, assigned per application, so the
+  same person signing in through a second client presents a different value and
+  collects a second allowance. `oid` is the tenant's immutable identifier for a
+  person and is the same everywhere. `sub` remains the fallback for token types
+  that carry no `oid`.
+- **A dependency, not middleware.** Middleware runs before FastAPI resolves
+  anything, so it has no authenticated principal - only a bearer token it would
+  have to validate itself, duplicating `dependencies/auth_deps.py`, or an
+  unverified claim anybody could forge. A limit keyed on a forgeable value is
+  not a limit. As a dependency it declares `get_token_claims`, which puts it
+  after validation and before the handler - and `get_token_claims` rather than
+  `get_current_user`, so a request about to be refused opens no database
+  session, which is exactly what `get_token_claims` was split out for in the
+  first place.
+- **Counters in the process, not in Redis.** `api_max_replicas` is 2, so the
+  real ceiling is twice the configured number. That is an accepted, bounded
+  inaccuracy: a shared counter means another billed resource, or a Cosmos write
+  on the hot path, to protect against a hazard this project does not have. The
+  numbers were chosen with the 2x in mind. `RateLimiter` has one method, so a
+  Redis-backed implementation replaces it without a route changing.
+
+**Two smaller things that are easy to get wrong.** The window *slides* rather
+than resetting on a clock: a fixed window lets a caller spend the whole
+allowance in the last second of one window and again in the first second of the
+next, which is twice the limit across two adjacent seconds and precisely the
+burst this exists to stop. And a refused request is **not** recorded - counting
+it would let a client that keeps hammering hold its own window open
+indefinitely, so the harder it tried the longer it would wait, and every
+`Retry-After` it was handed would be wrong.
+
+The Entra object id is never logged: a refusal logs the policy name, and
+`request_id` and `user_id` are already on every line through
+`RequestMetadataFilter`. An object id in a log store is a durable identifier
+for a person.
+
+**What the first review found.** Four things, one of which was not about rate
+limiting at all and matters more than the feature.
+
+- **Every error response the deployed API has ever returned was a header with
+  no body behind it.** `handle_http_exception` rebuilds an `HTTPException`'s
+  response to add `request_id`, and copied the original's headers across -
+  including its `Content-Length`, which described the shorter body.
+  Starlette does not recompute a `content-length` that was supplied, so the
+  stale one stuck; the ASGI test client does not enforce it, so 500-odd tests
+  parsed those bodies without complaint. A probe against a real uvicorn server
+  on this branch answered `GET /no-such-route` with `content-length: 22` and
+  **zero bytes**: h11 refuses to send more than the declared length. Every 401,
+  403, 404, 409, 413 and 429 was affected - only 422 escaped, because its
+  handler passes its own headers alone. `_carried_headers` now leaves
+  `content-length` and `content-type` behind, and the fix was verified the same
+  way it was found, against a real server rather than the test client.
+- The upload route's comment claimed the limit was checked before the body was
+  read. FastAPI awaits `request.form()` *before* it solves dependencies, so a
+  refused caller still pushes ten megabytes through the process first. The
+  comment now says so, and says that a flood guard is a proxy's job.
+- `/agent/resume` was charged the expensive allowance along with the rest of
+  its router. A resume carries the grocery list the user already confirmed and
+  regenerates nothing, so refusing it strands a checkpointed plan the user has
+  already spent tokens on. The small allowance moved onto `/run` and `/stream`
+  per route.
+- Plus: the LRU eviction log printed the policy name and nothing else, so an
+  operator could not tell how fast the table was churning.
+
+**What the second review found.** Three, and the first of them is the first
+round over-correcting.
+
+- Taking the expensive allowance off `/agent/resume` wholesale was too much.
+  The route serves two halves of a run: a grocery decision, which continues
+  work already paid for and regenerates nothing, and a *clarification answer*,
+  which re-enters the generate node and is the same LLM spend as `/agent/run`.
+  Only the body says which. So the route now takes
+  `get_expensive_rate_limit_charge` - a callable - and charges itself once it
+  knows, after the 422 for "neither kind" and before the `ainvoke` that
+  actually spends. The refusal is raised from the same place a route
+  dependency raises it, so the status, headers and message are identical.
+- Nothing pinned which routes are expensive. The split is spread over two
+  routers plus that handler, and a costly route added later with no dependency
+  would be capped only by the general allowance - twelve times the spend - with
+  a green suite either way. `test_which_routes_are_expensive_is_pinned` holds
+  the set of four, guarded by `test_the_route_walk_still_works` so a FastAPI
+  upgrade cannot make it pass against an empty set.
+- The two search routes do spend money per call - they embed the query - and
+  were never classified either way. They stay on the general allowance
+  deliberately: a `text-embedding-3-small` call is three orders of magnitude
+  cheaper than a planning run, and searching is what a demo does repeatedly.
+  Now written down, in `.env.example` and beside the test.
+
+It is **off by default** (`RATE_LIMIT_ENABLED=false`), so tests, docker compose
+and `uvicorn --reload` are unlimited - a developer hammering their own API is
+not a threat, and a limit that fires mid-demo is worse than no limit. Only the
+API container turns it on, it being the one app with an internet-facing ingress
+and the only one that sees a user token.
 
 ---
 
