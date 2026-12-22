@@ -769,8 +769,8 @@ has not changed.
   Insights, #9 the Phase 5 plan, #10 the app layer and remote state, #11 the
   deploy identity and the platform apply, #12 the OIDC subject and the UI's
   app registration, #13 the notes after #12, #14 what the first `app/` apply
-  turned up. (#15, this one, is Langfuse tracing on its own
-  `TracerProvider`.) Branch from a freshly fetched `origin/main`;
+  turned up, #15 Langfuse tracing on its own `TracerProvider`. (#16, this one,
+  points the UI at the auth endpoint that exists.) Branch from a freshly fetched `origin/main`;
   merges are squashes, so see the convention above before stacking anything.
   Because the repository is public, nothing private belongs in it: the
   job-application notes live in `.claude/rules/personal/`, which is
