@@ -10,7 +10,8 @@ arguments; nothing downstream is given the container itself. Request handlers
 reach individual services through ``dependencies/`` (``get_database``,
 ``get_embedder``, ...), which read typed attributes from here.
 
-Always built: embedder, metadata extractor and JWKS client (all lazy, so free). Everything
+Always built: embedder, metadata extractor, rate limiter and JWKS client (all lazy
+or free). Everything
 else is chosen with ``only=``: ``cosmos``, ``search``, ``blob``, ``database``,
 ``queue``, ``ocr``, ``graph``, ``worker``. A process asks for what it uses:
 the pantry server is ``only={"cosmos"}``, the eval CLI ``{"search", "blob"}``.
@@ -47,6 +48,7 @@ from rags.extraction import MetadataExtractor
 from rags.ingestion_queue import QueueBackend, create_queue_backend
 from rags.ingestion_worker import IngestionWorker
 from rags.ocr import DocumentOcr
+from rate_limiting import RateLimiter
 
 logger = get_logger("app.external")
 
@@ -85,6 +87,7 @@ class ExternalServices:
     embedder: Embedder
     extractor: MetadataExtractor
     jwk_client: PyJWKClient
+    rate_limiter: RateLimiter
     database: Database | None = None
     ingestion_queue: QueueBackend | None = None
     graph: CompiledStateGraph | None = None
@@ -125,6 +128,11 @@ class ExternalServices:
                 embedder=embedder,
                 extractor=MetadataExtractor(settings, models),
                 jwk_client=PyJWKClient(settings.entra.jwks_url, cache_keys=True, lifespan=3600),
+                # One per process, because a counter rebuilt per request
+                # counts to one. Free: a dictionary and nothing else, with no
+                # client to close, so it is built unconditionally rather than
+                # gated behind `only=`.
+                rate_limiter=RateLimiter(max_tracked_keys=settings.rate_limit.max_tracked_keys),
                 _stack=stack,
             )
             if "database" in wanted:

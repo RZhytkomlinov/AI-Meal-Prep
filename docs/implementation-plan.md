@@ -1,9 +1,9 @@
 # Implementation plan
 
 Six phases from "imports crash" to "deployed, evaluated and on a resume".
-Phases 0 to 2 are complete. Phase 4 is done but for per-user rate limiting -
-all three Terraform layers are applied, the deployment has been stood up by
-its own pipeline, CI runs and the logs are structured - and Phase 3 has
+Phases 0 to 2 and 4 are complete - all three Terraform layers are applied, the
+deployment has been stood up by its own pipeline, CI runs, the logs are
+structured and requests are rate-limited per user - while Phase 3 has
 barely started, so the two have interleaved rather than running in order. Each bullet below says where it
 stands; `CLAUDE.md` carries the operational detail.
 
@@ -146,7 +146,7 @@ stands; `CLAUDE.md` carries the operational detail.
 - Prompts versioned as files under `prompts/` and loaded by name. Not started;
   they are still literals in `agent/nodes/generate.py` and `evaluate.py`.
 
-## Phase 4 - Ship it (~1-1.5 weeks, all but rate limiting)
+## Phase 4 - Ship it (done 2026-12-22)
 
 - Azure Container Apps for the API, the three MCP servers and the ingestion
   worker; Static Web Apps for the UI. **Done 2026-12-21.** These get a third
@@ -227,8 +227,21 @@ stands; `CLAUDE.md` carries the operational detail.
   the pipeline's. Still to add: build as a push-triggered job, and the eval
   gate, which belongs on a schedule because the `search/` layer bills by the
   hour on the tier the semantic ranker needs.
-- Per-user rate limiting (not started; it has to key on the Entra `oid`, not
-  the IP). ~~Structured JSON logs~~ **done**: `observability/logger.py` emits one
+- ~~Per-user rate limiting~~ **done 2026-12-22** (#18), and the "key on the
+  Entra `oid`, not the IP" this bullet always carried turned out to be two
+  decisions rather than one. The obvious half is that an IP is a corporate NAT
+  at one end and a phone changing cells at the other. The half worth writing
+  down is why not `sub`: it is *pairwise*, assigned per application, so the
+  same person signing in through a second client presents a different one and
+  would be handed a second allowance - a limit that a sufficiently curious user
+  can double by changing clients. It is enforced as a FastAPI dependency and
+  not as middleware, because middleware runs before anything is resolved and
+  therefore before the token is validated, leaving only a forgeable claim to
+  key on. Two policies: a general allowance per authenticated router, and a
+  narrower one on the routes that spend money per call - an agent run and an
+  upload. The counters live in the process, which at two replicas means a
+  ceiling of 2x; the alternative is Redis on the request path, which is a real
+  bill to protect against a hazard a demo API does not have. ~~Structured JSON logs~~ **done**: `observability/logger.py` emits one
   JSON object per line off a laptop, every line carries a request id from a
   `ContextVar`, and `observability/telemetry.py` exports logs, traces and metrics to
   the Application Insights resource Terraform had been creating for a

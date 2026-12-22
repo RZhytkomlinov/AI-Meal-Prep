@@ -21,17 +21,17 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 506 passing; `ruff check`, `ruff format --check` and `mypy` clean |
-| Branch | `main`, 16 pull requests merged |
+| Suite | 534 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Branch | `main`, 17 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
 | UI | Static Web App exists, has never been built or deployed |
 | Standing cost | ACR Basic, $0.1666/day. Everything else is free-tier or scale-to-zero. |
 
-**Phases 0, 1, 2 and 4 are done** but for per-user rate limiting. **Phase 3**
-has tracing and keyless deployments and is missing Content Safety, offline
-agent evals and versioned prompts. **Phase 5** - photo and scanned-PDF upload -
-is in progress; see below.
+**Phases 0, 1, 2 and 4 are done.** **Phase 3** has tracing and keyless
+deployments and is missing Content Safety, offline agent evals and versioned
+prompts. **Phase 5** - photo and scanned-PDF upload - has landed its code and
+is waiting on a Terraform apply and the browser-side downscale; see below.
 
 ---
 
@@ -42,8 +42,8 @@ before merging.
 
 | # | What | State |
 |---|---|---|
-| 17 | **Document extraction**: photos and scanned PDFs through Document Intelligence (Phase 5) | in review |
-| 18 | Per-user rate limiting keyed on the Entra subject (finishes Phase 4) | not started |
+| 17 | **Document extraction**: photos and scanned PDFs through Document Intelligence (Phase 5) | **merged** 2026-12-22, `a300a61` |
+| 18 | **Per-user rate limiting** keyed on the Entra object id (finishes Phase 4) | in review |
 | 19 | Content Safety on user input and on retrieved recipe chunks (Phase 3) | not started |
 | 20 | Versioned prompts and offline agent evals (finishes Phase 3) | not started |
 | 21 | A UI that actually exercises the API: sign in, upload a photo, plan a week | not started |
@@ -155,6 +155,65 @@ of the six were consequences the first round had not followed far enough:
 downscale to 2048px (a phone photo is 3-8 MB and `prebuilt-read` gains nothing
 above roughly 2000px on the long edge, so this is what keeps uploads inside
 F0's 4 MB), and applying the Terraform so the deployed worker has an endpoint.
+
+---
+
+## PR 18 - per-user rate limiting (closes Phase 4)
+
+**What it does.** Every route that costs money now has an allowance per
+signed-in person. Two policies: a general one on every authenticated router
+(120 requests a minute), and a narrower one on top of it for the routes that
+spend money per call - `POST /agent/run`, `/agent/stream`, `/agent/resume`,
+`POST /recipes/upload` and `POST /recipes/{id}/retry` (10 per five minutes).
+`/health` is exempt, because Container Apps drops a replica out of the load
+balancer on a failed readiness probe: limiting the probe would turn a burst of
+traffic into no traffic at all.
+
+**Three decisions, each of which could plausibly have gone the other way.**
+
+- **Keyed on the Entra `oid`, not `sub`, and not the IP.** The IP half is
+  obvious - a corporate NAT puts a thousand people behind one address and a
+  phone changes address between the lift and the street. The `sub` half is the
+  one worth recording: `sub` is *pairwise*, assigned per application, so the
+  same person signing in through a second client presents a different value and
+  collects a second allowance. `oid` is the tenant's immutable identifier for a
+  person and is the same everywhere. `sub` remains the fallback for token types
+  that carry no `oid`.
+- **A dependency, not middleware.** Middleware runs before FastAPI resolves
+  anything, so it has no authenticated principal - only a bearer token it would
+  have to validate itself, duplicating `dependencies/auth_deps.py`, or an
+  unverified claim anybody could forge. A limit keyed on a forgeable value is
+  not a limit. As a dependency it declares `get_token_claims`, which puts it
+  after validation and before the handler - and `get_token_claims` rather than
+  `get_current_user`, so a request about to be refused opens no database
+  session, which is exactly what `get_token_claims` was split out for in the
+  first place.
+- **Counters in the process, not in Redis.** `api_max_replicas` is 2, so the
+  real ceiling is twice the configured number. That is an accepted, bounded
+  inaccuracy: a shared counter means another billed resource, or a Cosmos write
+  on the hot path, to protect against a hazard this project does not have. The
+  numbers were chosen with the 2x in mind. `RateLimiter` has one method, so a
+  Redis-backed implementation replaces it without a route changing.
+
+**Two smaller things that are easy to get wrong.** The window *slides* rather
+than resetting on a clock: a fixed window lets a caller spend the whole
+allowance in the last second of one window and again in the first second of the
+next, which is twice the limit across two adjacent seconds and precisely the
+burst this exists to stop. And a refused request is **not** recorded - counting
+it would let a client that keeps hammering hold its own window open
+indefinitely, so the harder it tried the longer it would wait, and every
+`Retry-After` it was handed would be wrong.
+
+The Entra object id is never logged: a refusal logs the policy name, and
+`request_id` and `user_id` are already on every line through
+`RequestMetadataFilter`. An object id in a log store is a durable identifier
+for a person.
+
+It is **off by default** (`RATE_LIMIT_ENABLED=false`), so tests, docker compose
+and `uvicorn --reload` are unlimited - a developer hammering their own API is
+not a threat, and a limit that fires mid-demo is worse than no limit. Only the
+API container turns it on, it being the one app with an internet-facing ingress
+and the only one that sees a user token.
 
 ---
 

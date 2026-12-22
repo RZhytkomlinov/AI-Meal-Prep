@@ -8,11 +8,15 @@ from a hardcoded list that did not include Vite's default port.
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app_lifespan import lifespan
 from config.settings import Settings, get_settings
+from dependencies.rate_limit_deps import (
+    enforce_default_rate_limit,
+    enforce_expensive_rate_limit,
+)
 from exceptions.handlers import register_error_handlers
 from middleware import RequestMetadataMiddleware
 from observability.logger import configure_logging
@@ -71,11 +75,25 @@ def create_app(settings: Settings) -> FastAPI:
     # that finds every log line for their request.
     register_error_handlers(app)
 
+    # Health is deliberately not limited: it is the readiness probe, it is
+    # unauthenticated, and there is no user to key a limit on. Container Apps
+    # drops a replica out of the load balancer on a failed probe, so a limited
+    # /health/ready would turn a burst of traffic into no traffic at all.
     app.include_router(health.router)
-    app.include_router(auth.router)
-    app.include_router(user.router)
-    app.include_router(rag.router)
-    app.include_router(agent.router)
+
+    # Everything else is authenticated, so every one of these has an Entra
+    # object id to key an allowance against. This is the whole list, in one
+    # place, on purpose.
+    limited = [Depends(enforce_default_rate_limit)]
+    app.include_router(auth.router, dependencies=limited)
+    app.include_router(user.router, dependencies=limited)
+    app.include_router(rag.router, dependencies=limited)
+    # The agent is the most expensive thing here - every run is LLM tokens, and
+    # /agent/stream holds a connection open while it spends them - so the whole
+    # router carries the small allowance as well as the general one. The two
+    # recipe routes that spend money declare it themselves, in routers/rag.py,
+    # because there it is a property of the route and not of the group.
+    app.include_router(agent.router, dependencies=[*limited, Depends(enforce_expensive_rate_limit)])
 
     return app
 

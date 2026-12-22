@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 
 from cruds.recipe_document import RecipeDocumentCRUD
 from dependencies.auth_deps import get_current_user
+from dependencies.rate_limit_deps import enforce_expensive_rate_limit
 from dependencies.recipe_deps import (
     get_recipe_document_crud,
     get_recipe_retriever,
@@ -80,6 +81,11 @@ def _to_response(query: str, outcome: SearchOutcome) -> RecipeSearchResponse:
     "/upload",
     response_model=UploadAccepted,
     status_code=status.HTTP_202_ACCEPTED,
+    # Every accepted upload costs embeddings and may cost an OCR page, so this
+    # carries the small allowance on top of the router's general one. The limit
+    # is checked before the body is read, so a refused caller does not get to
+    # push ten megabytes through the process first.
+    dependencies=[Depends(enforce_expensive_rate_limit)],
     summary="Upload a recipe file",
     description=(
         "Stores the file and queues it for indexing. Returns immediately; "
@@ -158,6 +164,10 @@ async def get_recipe(
 @router.post(
     "/{document_id}/retry",
     response_model=RecipeDocumentOut,
+    # A retry is a whole ingestion: parse, extract, embed, index, and for a
+    # photo an OCR call unless the cache still holds it. Same cost, same
+    # allowance.
+    dependencies=[Depends(enforce_expensive_rate_limit)],
     summary="Retry a failed ingestion",
 )
 async def retry_recipe(

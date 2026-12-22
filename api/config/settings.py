@@ -220,6 +220,38 @@ class DocumentIntelligenceSettings(BaseSettings):
         return bool(self.key)
 
 
+class RateLimitSettings(BaseSettings):
+    """Per-user request limits, keyed on the Entra object id.
+
+    Two policies, because the routes do not cost the same. `default` is the
+    allowance for reading your own uploads and searching; `expensive` covers
+    the two routes that spend money per call - an agent run (LLM tokens) and
+    an upload (embeddings, and sometimes an OCR page).
+
+    Setting a `*_requests` value to 0 disables that policy, and `enabled =
+    false` disables both. Off is the right default for tests and for a
+    laptop: a developer hammering their own API is not a threat, and a limit
+    that fires during a demo is worse than no limit at all.
+    """
+
+    model_config = SettingsConfigDict(**_COMMON, env_prefix="RATE_LIMIT_")
+
+    enabled: bool = False
+
+    default_requests: int = 120
+    default_window_seconds: float = 60.0
+
+    # Deliberately small. The point is to stop a runaway client or a curious
+    # reviewer spending the month's token budget in an afternoon, and nobody
+    # plans more than a handful of weeks of meals in five minutes.
+    expensive_requests: int = 10
+    expensive_window_seconds: float = 300.0
+
+    # The counters are in process memory, so this is also the number of
+    # distinct people the process will remember at once. An LRU past it.
+    max_tracked_keys: int = 10_000
+
+
 class LLMSettings(BaseSettings):
     """Model deployments. ``chat_model``/``embedding_model`` are passed straight
     to ``init_chat_model`` / ``init_embeddings``, so they carry their provider
@@ -344,6 +376,7 @@ class Settings(BaseSettings):
     blob: BlobSettings = Field(default_factory=BlobSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
+    rate_limit: RateLimitSettings = Field(default_factory=RateLimitSettings)
     azure_openai: AzureOpenAISettings = Field(default_factory=AzureOpenAISettings)
     document_intelligence: DocumentIntelligenceSettings = Field(
         default_factory=DocumentIntelligenceSettings
