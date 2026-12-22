@@ -236,3 +236,79 @@ class FakeDocumentIntelligenceClient:
 
     async def close(self) -> None:
         return None
+
+
+class FakeTextCategoryAnalysis:
+    def __init__(self, category: str, severity: int) -> None:
+        self.category = category
+        self.severity = severity
+
+
+class FakeAnalyzeTextResult:
+    def __init__(self, severities: dict[str, int] | None = None) -> None:
+        self.categories_analysis = [
+            FakeTextCategoryAnalysis(category, severity)
+            for category, severity in (
+                severities or {"Hate": 0, "SelfHarm": 0, "Sexual": 0, "Violence": 0}
+            ).items()
+        ]
+
+
+class FakeShieldResponse:
+    """A minimal stand-in for ``AsyncHttpResponse``.
+
+    ``text()`` is sync on the real one too - only the body *read* is awaited,
+    and ``send_request`` has already done it by the time the response is
+    returned without ``stream=True``.
+    """
+
+    def __init__(self, payload: Any, status_code: int = 200) -> None:
+        self.payload = payload
+        self.status_code = status_code
+
+    def json(self) -> Any:
+        return self.payload
+
+    def text(self) -> str:
+        return str(self.payload)
+
+
+class FakeContentSafetyClient:
+    """Stands in for ``ContentSafetyClient``.
+
+    Records both kinds of call. Prompt Shields has no generated method in
+    ``azure-ai-contentsafety`` 1.0.0, so production code reaches it through
+    ``send_request`` with a hand-built ``HttpRequest`` - which means the
+    request's path, api-version and body shape are this project's code and not
+    the SDK's, and are worth asserting on.
+    """
+
+    def __init__(
+        self,
+        *,
+        moderation: Any = None,
+        shield: Any = None,
+        status_code: int = 200,
+        error: Exception | None = None,
+    ) -> None:
+        self.moderation = moderation if moderation is not None else FakeAnalyzeTextResult()
+        self.shield = shield if shield is not None else {}
+        self.status_code = status_code
+        self.error = error
+        self.moderation_calls: list[str] = []
+        self.shield_requests: list[Any] = []
+
+    async def analyze_text(self, options: Any, **_: Any) -> Any:
+        self.moderation_calls.append(getattr(options, "text", ""))
+        if self.error is not None:
+            raise self.error
+        return self.moderation
+
+    async def send_request(self, request: Any, **_: Any) -> FakeShieldResponse:
+        self.shield_requests.append(request)
+        if self.error is not None:
+            raise self.error
+        return FakeShieldResponse(self.shield, self.status_code)
+
+    async def close(self) -> None:
+        return None

@@ -13,6 +13,15 @@ model as retrieved context - indirect prompt injection. A model that can set
 the flag itself can be talked into opening that channel by the very text the
 flag lets in, so the decision belongs to the request.
 
+That reasoning narrows the channel; it does not close it. **A user's own
+uploads reach their own model context too**, and a recipe whose method section
+says to ignore the allergy list is injection whoever uploaded it - a file
+downloaded from a forum is not meaningfully "their own" text. So every hit is
+put through Prompt Shields before it is formatted, and a hit the shield flags
+is dropped. Dropped, not refused: a retrieval short one recipe is a worse
+answer, while one that fails outright is no answer, and the allergen guard
+downstream still fails closed on whatever does get through.
+
 The tool returns formatted text rather than raw documents because that is what
 goes into the model's context, and it carries citations so a generated plan can
 say which of the user's recipes it drew on.
@@ -24,7 +33,8 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from observability.logger import logger
-from rags.retriever import RecipeRetriever, SearchOutcome
+from rags.retriever import RecipeHit, RecipeRetriever, SearchOutcome
+from safety import ContentSafety, SafetyUnavailable
 
 MAX_CONTENT_CHARS = 700
 
@@ -85,12 +95,68 @@ def format_outcome(outcome: SearchOutcome) -> str:
     return "\n\n".join(blocks)
 
 
+def _shieldable_text(hit: RecipeHit) -> str:
+    """Everything of a hit that will reach the model's context.
+
+    The extra chunks are included because an instruction hidden in the method
+    section is still an instruction when the method is the second span, and
+    `format_outcome` puts it in the prompt either way.
+    """
+    parts = [hit.title, hit.content, *hit.extra_chunks]
+    return "\n".join(part for part in parts if part)
+
+
+async def shield_hits(
+    safety: ContentSafety | None, outcome: SearchOutcome, *, user_id: str
+) -> SearchOutcome:
+    """Drop the hits Prompt Shields says carry an injection attempt.
+
+    Returns the outcome unchanged when safety is off or finds nothing, so the
+    common path allocates nothing. A service failure is logged and the hits are
+    returned: this is the one place that fails *open*, because the alternative
+    is that an unreachable Content Safety account silently turns every meal
+    plan into "recipe search is unavailable", and the guard that actually keeps
+    a plan safe - the allergen check - is deterministic, local and unaffected.
+    """
+    if safety is None or not safety.enabled or not outcome.hits:
+        return outcome
+
+    try:
+        verdict = await safety.check_documents([_shieldable_text(hit) for hit in outcome.hits])
+    except SafetyUnavailable:
+        logger.warning(
+            "Prompt Shields unavailable; returning %d unshielded hits for user %s",
+            len(outcome.hits),
+            user_id,
+        )
+        return outcome
+
+    if not verdict.any_attack:
+        return outcome
+
+    kept = [hit for index, hit in enumerate(outcome.hits) if index not in verdict.attacked]
+    dropped = [hit for index, hit in enumerate(outcome.hits) if index in verdict.attacked]
+    logger.warning(
+        "Dropped %d retrieved recipe(s) flagged as prompt injection for user %s: %s",
+        len(dropped),
+        user_id,
+        ", ".join(hit.document_id for hit in dropped),
+    )
+    return SearchOutcome(
+        hits=kept,
+        facets=outcome.facets,
+        total=outcome.total,
+        used_semantic=outcome.used_semantic,
+    )
+
+
 def build_recipe_search_tool(
     retriever: RecipeRetriever,
     *,
     user_id: str,
     exclude_allergens: list[str] | None = None,
     include_public: bool = False,
+    safety: ContentSafety | None = None,
 ) -> StructuredTool:
     """Create a per-request recipe search tool bound to one user and one scope."""
     excluded = list(exclude_allergens or [])
@@ -121,6 +187,10 @@ def build_recipe_search_tool(
             # told the tool is unavailable and carry on without it.
             return "Recipe search is unavailable right now. Continue without it."
 
+        # Between retrieval and the model's context, which is the only place
+        # this can go: before it there is nothing to shield, after it the text
+        # is already in the prompt.
+        outcome = await shield_hits(safety, outcome, user_id=user_id)
         return format_outcome(outcome)
 
     scope = (

@@ -154,6 +154,12 @@ locals {
     # a laptop and docker compose already get.
     DOCUMENT_INTELLIGENCE_ENDPOINT = try(local.platform.document_intelligence_endpoint, "")
 
+    # Content Safety, read the same way and for the same reason. Both apps use
+    # it, unlike OCR: the API screens what a user types, the worker moderates
+    # what they upload. Blank reads as "screening is off", which is what a
+    # laptop and docker compose already get.
+    CONTENT_SAFETY_ENDPOINT = try(local.platform.content_safety_endpoint, "")
+
     # The queue is the handover between the two, so neither may fall back to
     # the in-process one: an upload accepted by the API has to be visible to
     # the worker in another container.

@@ -220,6 +220,51 @@ class DocumentIntelligenceSettings(BaseSettings):
         return bool(self.key)
 
 
+class ContentSafetySettings(BaseSettings):
+    """Azure AI Content Safety: moderation, and Prompt Shields for injection.
+
+    Blank endpoint means both are off and no network call is made, which is
+    what tests, ``docker compose`` and ``uvicorn --reload`` get. That is the
+    one failure mode here that is deliberately open: a screen nobody has
+    provisioned is not a screen somebody disabled. Once it *is* configured, a
+    service failure is an error rather than a pass - see ``safety.py``.
+
+    The numbers are F0's shape, not padding. F0 allows 5,000 text records a
+    month and 1,000 a minute, a record being 1,000 characters, so the point of
+    ``max_documents`` and ``min_document_chars`` is to keep one retrieval from
+    spending ten records to shield ten one-line ingredient chunks.
+    """
+
+    model_config = SettingsConfigDict(**_COMMON, env_prefix="CONTENT_SAFETY_")
+
+    endpoint: str = ""
+    key: str = ""
+    # Severity runs 0-6 in steps of 2 on the four-level scale the API returns
+    # by default. 4 is "high": 2 catches a recipe for a cocktail, which is not
+    # what this is for.
+    severity_threshold: int = 4
+    # One call's worth of text. The service refuses more than 10,000
+    # characters; a record is 1,000, so a long document is deliberately
+    # truncated rather than split into ten records.
+    max_chars: int = 10_000
+    # How many retrieved chunks one shield call covers. The retriever returns
+    # at most `top_k` after collapsing per recipe, so this is a ceiling on the
+    # cost of a single search, not a limit anyone should hit.
+    max_documents: int = 5
+    # A chunk shorter than this cannot carry an instruction, and shielding it
+    # would spend a record to say so.
+    min_document_chars: int = 40
+    timeout_seconds: float = 10.0
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.endpoint.strip())
+
+    @property
+    def uses_key(self) -> bool:
+        return bool(self.key)
+
+
 class RateLimitSettings(BaseSettings):
     """Per-user request limits, keyed on the Entra object id.
 
@@ -377,6 +422,7 @@ class Settings(BaseSettings):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     rate_limit: RateLimitSettings = Field(default_factory=RateLimitSettings)
+    content_safety: ContentSafetySettings = Field(default_factory=ContentSafetySettings)
     azure_openai: AzureOpenAISettings = Field(default_factory=AzureOpenAISettings)
     document_intelligence: DocumentIntelligenceSettings = Field(
         default_factory=DocumentIntelligenceSettings

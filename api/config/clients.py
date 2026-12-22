@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from azure.ai.contentsafety.aio import ContentSafetyClient
 from azure.ai.documentintelligence.aio import DocumentIntelligenceClient
 from azure.core.credentials import AzureKeyCredential
 from azure.cosmos.aio import CosmosClient, DatabaseProxy
@@ -40,6 +41,7 @@ class AzureClients:
     search_client: SearchClient | None
     blob_client: BlobServiceClient | None
     document_intelligence_client: DocumentIntelligenceClient | None = None
+    content_safety_client: ContentSafetyClient | None = None
 
     @classmethod
     async def create(
@@ -50,6 +52,7 @@ class AzureClients:
         with_search: bool = True,
         with_blob: bool = True,
         with_ocr: bool = True,
+        with_safety: bool = True,
     ) -> AzureClients:
         """Build the clients that are both requested and configured."""
         credential: DefaultAzureCredential | None = None
@@ -117,12 +120,30 @@ class AzureClients:
                     credential=_credential(),
                 )
 
+        # Content Safety: the same custom-subdomain requirement as Document
+        # Intelligence, for the same reason - a bearer token needs a resource
+        # in the URL to be scoped to.
+        safety_client: ContentSafetyClient | None = None
+        if with_safety and settings.content_safety.configured:
+            if settings.content_safety.uses_key:
+                logger.warning("Content Safety: key auth (prefer RBAC with Managed Identity)")
+                safety_client = ContentSafetyClient(
+                    endpoint=settings.content_safety.endpoint,
+                    credential=AzureKeyCredential(settings.content_safety.key),
+                )
+            else:
+                safety_client = ContentSafetyClient(
+                    endpoint=settings.content_safety.endpoint,
+                    credential=_credential(),
+                )
+
         logger.info(
-            "Azure clients ready (cosmos=%s search=%s blob=%s ocr=%s)",
+            "Azure clients ready (cosmos=%s search=%s blob=%s ocr=%s safety=%s)",
             cosmos_client is not None,
             search_client is not None,
             blob_client is not None,
             ocr_client is not None,
+            safety_client is not None,
         )
         return cls(
             settings=settings,
@@ -132,6 +153,7 @@ class AzureClients:
             search_client=search_client,
             blob_client=blob_client,
             document_intelligence_client=ocr_client,
+            content_safety_client=safety_client,
         )
 
     def shared_credential(self) -> DefaultAzureCredential:
@@ -164,6 +186,11 @@ class AzureClients:
             )
         return self.document_intelligence_client
 
+    def require_content_safety(self) -> ContentSafetyClient:
+        if self.content_safety_client is None:
+            raise RuntimeError("Content Safety is not configured (set CONTENT_SAFETY_ENDPOINT)")
+        return self.content_safety_client
+
     def require_blob_container(self) -> ContainerClient:
         if self.blob_client is None:
             raise RuntimeError(
@@ -174,6 +201,7 @@ class AzureClients:
     async def aclose(self) -> None:
         for client in (
             self.search_client,
+            self.content_safety_client,
             self.document_intelligence_client,
             self.blob_client,
             self.cosmos_client,

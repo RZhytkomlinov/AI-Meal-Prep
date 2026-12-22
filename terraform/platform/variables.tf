@@ -151,6 +151,27 @@ variable "document_intelligence_sku" {
   }
 }
 
+variable "content_safety_sku" {
+  description = <<-EOT
+    SKU for the Content Safety account: moderation on user input, and Prompt
+    Shields on retrieved recipe text. F0 is free and is what this project runs
+    on - 5,000 text records a month and 1,000 a minute, a record being 1,000
+    characters. `CONTENT_SAFETY_MAX_DOCUMENTS` and `_MIN_DOCUMENT_CHARS` exist
+    to keep one retrieval from spending a record per chunk against that
+    allowance.
+
+    One F0 account per region per subscription. S0 is $0.75 per 1,000 records
+    for moderation and $0.75 per 1,000 for Prompt Shields.
+  EOT
+  type        = string
+  default     = "F0"
+
+  validation {
+    condition     = contains(["F0", "S0"], var.content_safety_sku)
+    error_message = "content_safety_sku must be F0 (free) or S0."
+  }
+}
+
 variable "developer_ip_address" {
   type        = string
   default     = ""

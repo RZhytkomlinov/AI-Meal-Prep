@@ -44,12 +44,14 @@ from dependencies.rate_limit_deps import (
     get_expensive_rate_limit_charge,
 )
 from dependencies.recipe_deps import get_recipe_retriever
+from dependencies.safety_deps import get_content_safety, screen_user_text
 from dependencies.service_deps import get_agent_context_repo
 from models.user import User
 from observability.logger import logger
 from observability.request_metadata import UNSET, current_request_id
 from observability.tracing import callback_handler, trace_metadata
 from rags.retriever import RecipeRetriever
+from safety import ContentSafety
 from schemas.agent import PendingReview, ResumeRequest, RunRequest, RunResponse
 from services.cosmos_service import AgentContextRepository
 
@@ -79,14 +81,19 @@ def _thread_id(user: User, session_id: str) -> str:
     return f"{user.id}:{session_id}"
 
 
-def _run_config(user: User, session_id: str, retriever: RecipeRetriever) -> RunnableConfig:
+def _run_config(
+    user: User, session_id: str, retriever: RecipeRetriever, safety: ContentSafety
+) -> RunnableConfig:
     config: RunnableConfig = {
         "configurable": {
             "thread_id": _thread_id(user, session_id),
             "user_id": str(user.id),
             # Passed through config rather than state: state is checkpointed,
-            # and a live search client is not serialisable.
+            # and a live search client is not serialisable. The same goes for
+            # Content Safety, which the recipe-search tool uses to shield
+            # retrieved text before it reaches the model's context.
             "retriever": retriever,
+            "safety": safety,
         },
         # Each node is one model call at most; this bounds a runaway loop.
         "recursion_limit": 25,
@@ -243,9 +250,14 @@ async def run_agent(
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
     graph: CompiledStateGraph = Depends(get_graph),
     store: BaseStore = Depends(get_agent_store),
+    safety: ContentSafety = Depends(get_content_safety),
 ) -> RunResponse:
+    # Before `_initial_state`, which reads allergies and the store: a refused
+    # request should cost no database work, and the 400 does not depend on it.
+    await screen_user_text(safety, payload.request_text, what="a planning request")
+
     state = await _initial_state(user, payload, context_repo, store)
-    config = _run_config(user, payload.session_id, retriever)
+    config = _run_config(user, payload.session_id, retriever, safety)
 
     try:
         result = await graph.ainvoke(state, config=config)
@@ -278,6 +290,7 @@ async def resume_agent(
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
     graph: CompiledStateGraph = Depends(get_graph),
     charge_expensive: Callable[[], None] = Depends(get_expensive_rate_limit_charge),
+    safety: ContentSafety = Depends(get_content_safety),
 ) -> RunResponse:
     """Continue after a grocery review or a clarifying question."""
     try:
@@ -292,8 +305,14 @@ async def resume_agent(
     # costs nothing; before ainvoke, which is what actually spends.
     if payload.clarification is not None:
         charge_expensive()
+        # A clarification answer is free text going straight into the prompt -
+        # the same channel as the original request, and the obvious second
+        # place to try an injection once the first is screened. A grocery
+        # decision is not screened: it is an enum and a dict of quantities the
+        # user edited, validated by `GroceryDecision`, and never free text.
+        await screen_user_text(safety, payload.clarification.answer, what="a clarification")
 
-    config = _run_config(user, payload.session_id, retriever)
+    config = _run_config(user, payload.session_id, retriever, safety)
 
     try:
         result = await graph.ainvoke(Command(resume=resume_value), config=config)
@@ -322,14 +341,19 @@ async def stream_agent(
     retriever: RecipeRetriever = Depends(get_recipe_retriever),
     graph: CompiledStateGraph = Depends(get_graph),
     store: BaseStore = Depends(get_agent_store),
+    safety: ContentSafety = Depends(get_content_safety),
 ) -> EventSourceResponse:
     """Server-Sent Events: node progress, then model tokens, then the result.
 
     A full week takes several model calls and can run past a client's patience.
     Streaming turns that into visible progress rather than a stalled request.
     """
+    # Screened before the stream opens, so a refusal is an ordinary 400 with a
+    # body rather than an SSE `error` event the client has to parse.
+    await screen_user_text(safety, payload.request_text, what="a planning request")
+
     state = await _initial_state(user, payload, context_repo, store)
-    config = _run_config(user, payload.session_id, retriever)
+    config = _run_config(user, payload.session_id, retriever, safety)
 
     async def events() -> AsyncIterator[dict[str, str]]:
         final: dict[str, Any] = {}

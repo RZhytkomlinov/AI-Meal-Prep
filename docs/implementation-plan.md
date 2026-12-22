@@ -130,13 +130,39 @@ stands; `CLAUDE.md` carries the operational detail.
   telemetry to App Insights. Either way: token and cost per run, correlated
   with request ids, which is why this is done together with structured JSON
   logs from Phase 4 rather than after them.
-- Content Safety / Prompt Shields on user input **and on retrieved recipe
-  chunks** - an uploaded recipe is untrusted text reaching the model, which
-  is indirect prompt injection. Partly pre-empted: `search_recipes` no longer
-  lets the model widen its own scope to other users' public uploads, so the
-  cross-user path is shut (PR #4). What remains is the classifier, and the
-  structural half - rendering retrieved chunks in a delimited data block
-  rather than inline in the prompt.
+- ~~Content Safety / Prompt Shields on user input **and on retrieved recipe
+  chunks**~~ **done 2026-12-22** (#19). The framing this bullet always
+  carried - an uploaded recipe is untrusted text reaching the model, which is
+  indirect prompt injection - turned out to be the right one, and building it
+  settled three things the plan did not anticipate.
+
+  First, the two halves are genuinely different checks, not one feature:
+  moderation scores abuse, Prompt Shields detects an attempt to override
+  instructions, and a polite, well-spelled injection scores zero on all four
+  moderation categories. Both run on user input for that reason.
+
+  Second, **Prompt Shields has no method in `azure-ai-contentsafety` 1.0.0**.
+  It arrived in the REST API at api-version `2024-09-01` and the generated
+  client stops at `analyze_text`, `analyze_image` and blocklists - so it is
+  called through the client's own `send_request`, which keeps the credential,
+  retries and user-agent, against a hand-built request whose path and body are
+  this repository's code and are tested as such.
+
+  Third, a flagged retrieved chunk is **dropped, not raised**. A retrieval short
+  one recipe is a worse answer; one that fails outright is no answer; and the
+  guard that actually keeps a plan safe is the deterministic allergen check,
+  which is unaffected either way. By the same reasoning the retrieval path is
+  the one surface that fails *open* when the service is unreachable, while a
+  request fails with 503 and an ingestion retries.
+
+  The cross-user path this bullet called "partly pre-empted" is still shut by
+  PR #4, and that matters less than it looked: a user's own uploads reach their
+  own model context too, and a file downloaded from a forum is not meaningfully
+  "their own" text.
+
+  Still outstanding, and deliberately so: the *structural* half - rendering
+  retrieved chunks in a delimited data block rather than inline in the prompt.
+  That is a prompt change, and prompts are the next item.
 - Offline evals with `azure-ai-evaluation`: groundedness, relevance, and
   custom evaluators for allergen-violation rate (must be zero), constraint
   adherence, JSON validity, cost and latency. Not started. The *retrieval*

@@ -108,7 +108,7 @@ def test_an_absent_request_id_is_not_stored() -> None:
 
 
 def test_run_config_has_no_tracing_keys_when_tracing_is_off() -> None:
-    config = agent_router._run_config(User(id=7, sub="entra-sub-7"), "week", None)
+    config = agent_router._run_config(User(id=7, sub="entra-sub-7"), "week", None, None)
     assert "callbacks" not in config
     assert "metadata" not in config
     assert config["configurable"]["thread_id"] == "7:week"
@@ -120,7 +120,7 @@ def test_run_config_attaches_the_handler_and_the_identity(monkeypatch: Any) -> N
     monkeypatch.setattr(agent_router, "callback_handler", lambda: sentinel)
     monkeypatch.setattr(agent_router, "current_request_id", lambda: "req-42")
 
-    config = agent_router._run_config(User(id=7, sub="entra-sub-7"), "week", None)
+    config = agent_router._run_config(User(id=7, sub="entra-sub-7"), "week", None, None)
 
     assert config["callbacks"] == [sentinel]
     metadata = config["metadata"]
@@ -160,6 +160,6 @@ def test_the_request_id_placeholder_is_not_stored(monkeypatch: Any) -> None:
     monkeypatch.setattr(agent_router, "callback_handler", lambda: object())
     monkeypatch.setattr(agent_router, "current_request_id", lambda: UNSET)
 
-    config = agent_router._run_config(User(id=1, sub="s"), "week", None)
+    config = agent_router._run_config(User(id=1, sub="s"), "week", None, None)
 
     assert "request_id" not in config["metadata"]
