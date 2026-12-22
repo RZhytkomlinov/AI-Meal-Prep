@@ -111,6 +111,23 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `AzureADandPersonalMicrosoftAccount`, while the API pins its issuer to one
   tenant - so a personal Microsoft account can sign in and will then be
   rejected, because its tokens carry the MSA tenant in `iss`.
+- **The UI is a sign-in proof, not an application.** `simple_ui/` is 281 lines
+  across four files - 183 of them JavaScript, the rest a stylesheet - and
+  renders exactly two states: a "Sign in with Microsoft" button, and "You are
+  logged in" with one line of text and a sign-out button.
+  There is no chat, no profile, no allergy editing and no recipe upload, so
+  `/agent/run`, `/agent/stream`, `/agent/resume`, the rag routes and the
+  `PUT /users/...` routes have no caller anywhere. Its package is still named
+  `msal-sso-app`, which is what it is. Deploying it proves the auth chain end
+  to end and nothing else - worth knowing before promising anybody a demo of
+  the meal planner.
+- **The UI called an endpoint that does not exist.** It fetched `GET /auth`
+  while the API exposes `GET /auth/me`, so sign-in completed and then 404'd,
+  every time. Fixed 2026-12-21. The path had been wrong since before the
+  hostname was made configurable, and the review that found three reasons the
+  deployed UI could not reach the API missed this fourth one: a reviewer
+  checking a URL's host does not automatically check its path. `/auth/me`
+  returns `UserOut` as JSON, so the UI parses it rather than reading text.
 - **The UI's env is `ui_env_fragment`, and the two sides must be compared.**
   Everything `simple_ui/src` reads via `import.meta.env` has to appear in
   `terraform/app/outputs.tf`, and nothing else should. It emitted
@@ -753,9 +770,10 @@ has not changed.
   Insights, #9 the Phase 5 plan, #10 the app layer and remote state, #11 the
   deploy identity and the platform apply, #12 the OIDC subject and the UI's
   app registration, #13 the notes after #12, #14 what the first `app/` apply
-  turned up. (#15, this one, is Langfuse tracing on its own
-  `TracerProvider`.) Branch from a freshly fetched `origin/main`;
-  merges are squashes, so see the convention above before stacking anything.
+  turned up, #15 Langfuse tracing on its own `TracerProvider`. (#16, this one,
+  points the UI at the auth endpoint that exists.) Branch from a freshly
+  fetched `origin/main`; merges are squashes, so see the convention above
+  before stacking anything.
   Because the repository is public, nothing private belongs in it: the
   job-application notes live in `.claude/rules/personal/`, which is
   gitignored and absent from `origin/main` - keep it that way.

@@ -14,7 +14,7 @@ const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL || "http://localhost:8000"
 ).replace(/\/+$/, "");
 
-const BACKEND_AUTH_URL = `${API_BASE_URL}/auth`;
+const BACKEND_AUTH_URL = `${API_BASE_URL}/auth/me`;
 
 // MSAL (with cacheLocation: "sessionStorage") writes its cache entries
 // with a "msal." prefix. If none exist yet, there's no prior session.
@@ -48,8 +48,12 @@ export default function App() {
         throw new Error(`Backend responded with ${res.status}`);
       }
 
-      const text = await res.text();
-      setBackendMessage(text);
+      const user = await res.json();
+      const who = user.display_name || user.username || user.email || user.sub;
+      setBackendMessage(
+        `Signed in as ${who} (user #${user.id}), ` +
+          `${user.allergies?.length ?? 0} allergies on file.`,
+      );
     } catch (error) {
       console.error(error);
       setBackendError("Could not reach the backend.");
