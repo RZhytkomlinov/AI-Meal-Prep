@@ -419,8 +419,20 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   allergic to peanuts - and scores what comes out. A real model cannot be made
   to return that plan on demand, and it is the only case the guard exists for,
   so scripting is the only way to ask the question at all. Four things about it
-  are deliberate. It is scored through **`routers/agent._to_response`**, the
-  router own mapping, not through graph state: the question is what reached the
+  are deliberate. **The metric calls the guard's own
+  `find_violations`**, not a second implementation: the first version
+  intersected canonical taxonomy output with a lowercased copy of the user's
+  allergy label, and the guard normalises a label before comparing while that
+  did not - so on a plan containing `ghee`, `milk` scored a violation and
+  **`dairy` scored none**, as did `Peanuts` and `tree nuts`. Those are ordinary
+  values, because `user.allergy_labels` comes from SQL rather than a controlled
+  vocabulary, so the one number with a correct value could read 0.0% for a run
+  that served the allergen and that the guard had flagged. A metric that can
+  report a false zero is worse than none. For the same reason the slot list is
+  `MEAL_SLOTS` rather than a copy of it: a metric narrower than the guard hides
+  a failure instead of inventing one. It is scored through
+  **`routers/agent._to_response`**, the router's own mapping, not through graph
+  state: the question is what reached the
   user, and a guard that rejects a plan and then returns it anyway would pass
   every assertion written one level in. It makes **no network call** -
   `offline_settings()` blanks the three MCP URLs and `get_mcp_tools` skips a
@@ -859,7 +871,7 @@ the seven planned on 2026-12-22 that take this from "deployed but unusable" to
 
 ### The one thing to know first
 
-**The suite runs: 620 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 623 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:

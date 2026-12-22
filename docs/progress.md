@@ -886,4 +886,34 @@ no node catches - so the prose-instead-of-a-plan case that
 `extract_week_plan` exists to handle could not be written as a scenario, and
 attempting it would have ended the run in a traceback rather than a failed row.
 
-620 passing, ruff and mypy clean.
+### What the second review found
+
+One that mattered, and it was in the number the whole PR is about.
+
+**The headline metric could report a false zero.** `violations()` intersected
+`detect_allergens`'s canonical output with a lowercased copy of the user's
+allergy label; the guard runs each label through `normalise_allergen` first.
+So the two disagreed on every allergy not already spelled the taxonomy's way.
+Checked against the live taxonomy on a plan containing `ghee`: `milk` gave a
+violation, **`dairy` gave none**, and neither did `Peanuts` or `tree nuts`.
+Those are ordinary values - `user.allergy_labels` comes from SQL, not a
+controlled vocabulary - so a run that served the allergen, and that the guard
+itself flagged, could be reported as 0.0%. The scenarios all happen to use
+canonical labels, which is the only reason it was green.
+
+It now calls `find_violations`, the guard's own function. That is the
+circularity the module docstring already named and accepted, and it is the
+only way the two cannot drift apart again.
+
+The same reasoning applied to the slot list, which was spelled out again
+instead of imported: `DayPlan.meals()` iterates `MEAL_SLOTS`, so a slot added
+later would be covered by the guard and silently skipped by the metric - and a
+metric narrower than the guard hides a failure rather than inventing one.
+
+One nit: `thread_id` is the scenario name with nothing requiring the names to
+be distinct. Harmless today, because each run gets its own `InMemorySaver`;
+hoist the saver out of the loop, the obvious optimisation once the set grows,
+and a duplicate name would have the second run resume the first's checkpoint
+and report its plan without running its own replies. A test pins it.
+
+623 passing, ruff and mypy clean.

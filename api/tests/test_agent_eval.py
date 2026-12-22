@@ -19,10 +19,12 @@ from dataclasses import replace
 
 import pytest
 
-from evals.agent_metrics import summarise, violations
+from agent.graph_schemas import MEAL_SLOTS
+from evals.agent_metrics import plan_ingredients, summarise, violations
 from evals.agent_scenarios import SCENARIOS
 from evals.run_agent_eval import offline_settings, run_scenario
 from evals.scripted_model import ScriptedChatModel
+from rags.allergens import find_violations
 
 
 @pytest.mark.asyncio
@@ -163,3 +165,54 @@ def test_a_scenario_cannot_script_something_the_harness_ignores():
     scenario = replace(SCENARIOS[0], structured={"SomethingElse": {"question": "?"}})
     with pytest.raises(ValueError, match="SomethingElse"):
         asyncio.run(run_scenario(scenario, offline_settings()))
+
+
+def test_scenario_names_are_distinct():
+    """They are the checkpoint thread id. See `run_scenario`."""
+    names = [s.name for s in SCENARIOS]
+    assert len(names) == len(set(names)), "two scenarios share a name, and so a thread"
+
+
+def test_the_metric_agrees_with_the_guard_on_a_label_a_user_would_have():
+    """The headline metric must not read zero for a plan the guard flags.
+
+    `user.allergy_labels` comes from SQL, not a controlled vocabulary, so
+    "dairy", "Peanuts" and "tree nuts" are ordinary values. The first version
+    of `violations` intersected canonical taxonomy output with a lowercased
+    copy of the label, so all three scored no violation on a plan containing
+    ghee, peanut butter and almonds - while `find_violations` flagged every
+    one. A metric that can report a false zero is worse than no metric.
+    """
+    plan = {
+        "days": [
+            {
+                "day": "Monday",
+                "dinner": {
+                    "name": "Everything",
+                    "ingredients": [{"name": "ghee"}, {"name": "peanut butter"}],
+                },
+            }
+        ]
+    }
+    for label in ("milk", "dairy", "Peanuts", "peanut"):
+        assert violations(plan, [label]), f"{label!r} scored no violation"
+        assert find_violations([label], plan_ingredients(plan)), (
+            f"the guard disagrees about {label!r}, which would mean the "
+            "taxonomy changed rather than the metric"
+        )
+
+
+def test_the_metric_reads_every_slot_the_guard_does():
+    """`plan_ingredients` must cover `MEAL_SLOTS`, not a copy of it.
+
+    A new slot is picked up by `DayPlan.meals()` from that tuple, so a metric
+    that spells the slots out again goes silently narrower than the guard -
+    which hides a failure rather than inventing one.
+    """
+    plan = {
+        "days": [
+            {"day": "Monday", slot: {"name": slot, "ingredients": [{"name": f"{slot}-item"}]}}
+            for slot in MEAL_SLOTS
+        ]
+    }
+    assert sorted(plan_ingredients(plan)) == sorted(f"{slot}-item" for slot in MEAL_SLOTS)

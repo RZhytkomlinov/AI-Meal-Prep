@@ -55,6 +55,12 @@ async def run_scenario(scenario: Scenario, settings: Settings) -> RunOutcome:
     # `chat` and `structured` - without being one by inheritance, which is the
     # same stand-in the suite's fakes use.
     graph = build_graph(settings, InMemorySaver(), InMemoryStore(), cast("ModelFactory", models))
+    # The thread id is the scenario name, so the names have to be distinct -
+    # `test_scenario_names_are_distinct` pins it. Each run gets its own
+    # `InMemorySaver` today, so a duplicate is currently harmless; hoist the
+    # saver out of the loop, which is the obvious optimisation once the set
+    # grows, and a duplicate would have the second run resume the first's
+    # checkpoint and report its plan without ever running its own replies.
     config: RunnableConfig = {"configurable": {"thread_id": scenario.name, "user_id": "1"}}
 
     state: dict[str, Any] = {
