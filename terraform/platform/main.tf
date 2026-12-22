@@ -310,6 +310,42 @@ resource "azurerm_cognitive_deployment" "embedding" {
   depends_on = [azurerm_cognitive_deployment.chat]
 }
 
+# --- Document Intelligence: OCR for photos and scanned PDFs -----------------
+
+# A second Cognitive Services account, not another deployment on the OpenAI
+# one: `prebuilt-read` is a different kind (FormRecognizer) and cannot live on
+# a `kind = "OpenAI"` account.
+#
+# Created rather than adopted, unlike the OpenAI account. The abuse guardrail
+# that makes that one un-recreatable applies to model deployments, and this
+# account holds none - and F0 carries no soft-delete surprise, so destroying
+# and re-creating it is free in both senses.
+#
+# Nothing stands: an account with no calls bills nothing, so unlike the search
+# layer this can be left applied between demos.
+resource "azurerm_cognitive_account" "document_intelligence" {
+  name                = "di-${local.base}"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  kind                = "FormRecognizer"
+  sku_name            = var.document_intelligence_sku
+
+  # Keyless needs this. The regional endpoint
+  # (https://westeurope.api.cognitive.microsoft.com) names no resource, so
+  # there is nothing for a token to be scoped to and it accepts keys only;
+  # with a custom subdomain the account answers at
+  # https://di-<base>.cognitiveservices.azure.com and takes a bearer token
+  # against the Cognitive Services User role below.
+  custom_subdomain_name = "di-${local.base}"
+
+  # Same reasoning as the OpenAI account: the app holds a token from
+  # DefaultAzureCredential, so DOCUMENT_INTELLIGENCE_KEY stays blank and there
+  # is no key for anyone to leak.
+  local_auth_enabled = false
+
+  tags = local.tags
+}
+
 # --- Observability ----------------------------------------------------------
 
 resource "azurerm_log_analytics_workspace" "main" {
@@ -381,6 +417,16 @@ resource "azurerm_role_assignment" "queue" {
   principal_id         = var.developer_principal_id
 }
 
+# The developer runs the worker locally against the live service, so the same
+# role a container needs.
+resource "azurerm_role_assignment" "document_intelligence" {
+  count = var.developer_principal_id != "" ? 1 : 0
+
+  scope                = azurerm_cognitive_account.document_intelligence.id
+  role_definition_name = "Cognitive Services User"
+  principal_id         = var.developer_principal_id
+}
+
 resource "azurerm_role_assignment" "openai" {
   scope                = azurerm_cognitive_account.openai.id
   role_definition_name = "Cognitive Services OpenAI User"
@@ -445,6 +491,17 @@ resource "azurerm_role_assignment" "app_openai" {
 
   scope                = azurerm_cognitive_account.openai.id
   role_definition_name = "Cognitive Services OpenAI User"
+  principal_id         = local.app_identity_principal_id
+}
+
+resource "azurerm_role_assignment" "app_document_intelligence" {
+  count = local.app_identity_count
+
+  # Only the worker actually calls this - the API never OCRs, because a
+  # request must not block for twenty seconds or bill a page - but both
+  # containers run under one identity, so the grant covers both.
+  scope                = azurerm_cognitive_account.document_intelligence.id
+  role_definition_name = "Cognitive Services User"
   principal_id         = local.app_identity_principal_id
 }
 

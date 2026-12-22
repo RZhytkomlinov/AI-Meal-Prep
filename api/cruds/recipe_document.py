@@ -61,8 +61,52 @@ class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
         )
         await self.session.commit()
 
+    async def mark_reading(self, document_id: str) -> None:
+        """OCR is about to run. Its own status because it is the one stage that
+        routinely takes tens of seconds, and a client polling the row can say
+        so rather than leaving a spinner to imply something has hung."""
+        await self.session.execute(
+            update(RecipeDocument)
+            .where(RecipeDocument.id == document_id)
+            .values(status=IngestionStatus.OCR.value)
+        )
+        await self.session.commit()
+
+    async def record_ocr(
+        self,
+        document_id: str,
+        *,
+        pages: int,
+        confidence: float | None,
+        cache_blob: str | None,
+    ) -> None:
+        """What OCR read, written the moment it is known.
+
+        Separate from ``mark_indexed`` because the two have different
+        lifetimes: embedding can throttle and the index can reject a batch,
+        and a document that is read and then fails to index still has a
+        transcription sitting in blob. ``cache_blob`` is the only record of
+        where - the cache is keyed on the file's content hash, which cannot be
+        recomputed once the bytes are gone - so it has to survive the failure,
+        or deleting the document later leaves the recipe's text behind.
+        """
+        await self.session.execute(
+            update(RecipeDocument)
+            .where(RecipeDocument.id == document_id)
+            .values(ocr_pages=pages, ocr_confidence=confidence, ocr_cache_blob=cache_blob)
+        )
+        await self.session.commit()
+
     async def mark_indexed(
-        self, document_id: str, *, chunk_count: int, recipe_count: int, title: str | None
+        self,
+        document_id: str,
+        *,
+        chunk_count: int,
+        recipe_count: int,
+        title: str | None,
+        ocr_pages: int = 0,
+        ocr_confidence: float | None = None,
+        ocr_cache_blob: str | None = None,
     ) -> None:
         await self.session.execute(
             update(RecipeDocument)
@@ -72,6 +116,9 @@ class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
                 chunk_count=chunk_count,
                 recipe_count=recipe_count,
                 title=title,
+                ocr_pages=ocr_pages,
+                ocr_confidence=ocr_confidence,
+                ocr_cache_blob=ocr_cache_blob,
                 error=None,
                 indexed_at=datetime.now(UTC).replace(tzinfo=None),
             )

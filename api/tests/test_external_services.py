@@ -9,7 +9,16 @@ from external_services import ExternalServices, _resolve
 
 def test_components_imply_their_dependencies():
     assert _resolve({"queue"}) == {"queue", "blob"}
-    assert _resolve({"worker"}) == {"worker", "queue", "database", "search", "blob"}
+    # OCR caches its results in the uploads container, so it pulls in blob.
+    assert _resolve({"ocr"}) == {"ocr", "blob"}
+    assert _resolve({"worker"}) == {
+        "worker",
+        "queue",
+        "database",
+        "search",
+        "blob",
+        "ocr",
+    }
     assert _resolve({"cosmos"}) == {"cosmos"}
     assert _resolve(()) == set()
 

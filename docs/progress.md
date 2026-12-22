@@ -1,0 +1,170 @@
+# Progress
+
+A running log of what is done, what is being done now, and what is left, kept
+so that a session that starts cold can pick the work up without reading
+fourteen merged pull requests.
+
+The division of labour between the three documents:
+
+| File | Holds |
+|---|---|
+| `CLAUDE.md` | Conventions, and the operational facts that bite - how to run things, what breaks, why a decision was taken. |
+| `docs/implementation-plan.md` | The six phases, their contents and their reasoning. The *what and why*. |
+| **this file** | The *where we are*, PR by PR, with dates. Read this one first. |
+
+Updated in the same commit as the code it describes, like the other two. A
+stale note is worse than none, because the next session trusts it.
+
+---
+
+## Where it stands (2026-12-22)
+
+| | |
+|---|---|
+| Suite | 506 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Branch | `main`, 16 pull requests merged |
+| Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
+| API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
+| UI | Static Web App exists, has never been built or deployed |
+| Standing cost | ACR Basic, $0.1666/day. Everything else is free-tier or scale-to-zero. |
+
+**Phases 0, 1, 2 and 4 are done** but for per-user rate limiting. **Phase 3**
+has tracing and keyless deployments and is missing Content Safety, offline
+agent evals and versioned prompts. **Phase 5** - photo and scanned-PDF upload -
+is in progress; see below.
+
+---
+
+## The remaining work, as pull requests
+
+Seven, planned 2026-12-22. Each one lands green on CI and is reviewed twice
+before merging.
+
+| # | What | State |
+|---|---|---|
+| 17 | **Document extraction**: photos and scanned PDFs through Document Intelligence (Phase 5) | in review |
+| 18 | Per-user rate limiting keyed on the Entra subject (finishes Phase 4) | not started |
+| 19 | Content Safety on user input and on retrieved recipe chunks (Phase 3) | not started |
+| 20 | Versioned prompts and offline agent evals (finishes Phase 3) | not started |
+| 21 | A UI that actually exercises the API: sign in, upload a photo, plan a week | not started |
+| 22 | Deploy the UI and the OCR account from the pipeline; verify end to end | not started |
+| 23 | README, ADRs and the write-up this project exists to be | not started |
+
+The ordering is not arbitrary. 17 to 20 are backend features that CI can prove
+on its own. 21 needs 17 to exist before there is anything worth showing. 22 is
+the only step that touches live Azure, so it goes after everything it would
+otherwise have to deploy twice. 23 describes the finished thing and therefore
+cannot be written first.
+
+---
+
+## PR 17 - document extraction (Phase 5)
+
+**What it does.** A photograph of a cookbook page, or a scanned PDF, becomes a
+searchable recipe. Both had no path through the pipeline before: every parser
+assumed a text layer, so a photo was refused at upload and a scan indexed as an
+empty document.
+
+**The shape of it.**
+
+- `rags/parsers.py` learns to *recognise* images - JPEG, PNG, TIFF, BMP, WebP,
+  HEIC - by their magic bytes, and raises `NeedsOcr` for them. It stays
+  synchronous and network-free, which the whole test suite depends on. The
+  decision "this file has no text" is cheap and deterministic; the call that
+  follows is neither, and they are kept apart.
+- `rags/ocr.py` holds `DocumentOcr`: `prebuilt-read` over
+  `azure-ai-documentintelligence`, returning text, a page count and a mean
+  per-word confidence.
+- `rags/indexer.py` catches `NeedsOcr` at one point and hands the OCR'd text to
+  exactly the same chunking, allergen tagging, metadata extraction, embedding
+  and indexing path as a `.txt`. **OCR'd text is text**; nothing downstream
+  knows the difference, and that is the design.
+- The worker owns the call, never a request. `recipe_document` gains
+  `ocr_pages` and `ocr_confidence` (migration `c3d4e5f6a7b8`) and a status of
+  `ocr`, so a client can say "reading your photo" rather than leaving a spinner
+  on `processing` for twenty seconds.
+- `terraform/platform/` gains one `azurerm_cognitive_account`,
+  `kind = "FormRecognizer"`, F0 by default, with a custom subdomain and a
+  `Cognitive Services User` assignment for both the developer and the apps'
+  identity.
+
+**Four things that keep the bill at zero**, in order of how much each saves:
+
+1. **Born-digital files never reach the service.** The local parse runs first;
+   OCR is the fallback, entered only when a PDF's text layer yields under 50
+   characters a page. Most "PDF of a recipe" is born-digital, so most uploads
+   cost nothing. `test_a_born_digital_upload_never_reaches_the_service` is the
+   regression test, and it asserts on the call list rather than on behaviour.
+2. **F0**, about 500 pages a month, free.
+3. **The result is cached in blob** under `ocr-cache/<sha256>.json`. The worker
+   abandons a message on a transient failure and it comes back; without the
+   cache every retry would re-read the same photo. Keyed on content, so a
+   re-upload under another name is free too.
+4. **Nothing stands.** A Cognitive Services account with no calls bills
+   nothing, so unlike the search layer this one is left applied between demos.
+
+**The two F0 limits that had to go in code rather than in a comment.** F0
+returns **only the first two pages** of any request and refuses a file over
+**4 MB**. The page cap is the dangerous one: a 30-page scan would otherwise come
+back looking like a complete two-page document - indexed, green, and missing 28
+pages of ingredients, so an allergen on page nine would simply not exist. It is
+refused before the call, with a sentence saying what to do instead.
+
+**What the first review found**, all fixed in the same pull request and worth
+recording because four of the seven were about the same thing - trusting a
+number nobody had checked:
+
+- `BM` is a two-byte signature, so "BMW chili recipe" in a `.txt` was
+  classified as a bitmap and sent to OCR. A real BMP's own size field at offset
+  2 is now checked against the file's length.
+- A multi-page TIFF reported one page and so slipped past the page cap, which
+  is the precise failure the cap exists to prevent. `tiff_page_count` walks the
+  IFD chain, and `read` additionally checks the count the service reports back,
+  which covers HEIF as well.
+- Deleting a document left its OCR'd text in `ocr-cache/` for ever: the recipe's
+  full content, in the same container, with no row or chunk left to tie it to a
+  deletion request, and no way to recompute its content hash. The path is now
+  recorded on the row and purged with everything else.
+- A 4-10 MB photo was accepted, stored, queued and then guaranteed to fail,
+  which is the asynchronous failure the upload checks exist to avoid.
+- Plus: a mean confidence of `0.0` where the response carried no confidences at
+  all, which put good documents at the top of a "read badly" list; two comments
+  that described checks not where they said they were.
+
+**What the second review found**, also fixed in the same pull request. Three
+of the six were consequences the first round had not followed far enough:
+
+- `terraform/app` reads the platform layer's state, where a missing output is a
+  hard error - so adding one output made the whole app layer un-plannable until
+  `platform/` was applied by hand, which is the one layer the pipeline cannot
+  apply. `Deploy -> plan` would have sat red in the public Actions history.
+  Read with `try(..., "")` now.
+- `POST /recipes/{id}/retry` refused only `processing`, so a document mid-OCR
+  could be re-queued: chunked, embedded and uploaded twice, with two workers
+  racing to write its status. It guards on `is_terminal` now.
+- The cache path was recorded only by `mark_indexed`, so a document that OCR'd
+  and *then* failed to index left the transcription orphaned after all - the
+  same defect, in the failure path. `record_ocr` writes it the moment the text
+  arrives.
+- Plus: the corrupt-cache guard did not cover valid JSON of the wrong shape, so
+  a `[]` in the cache would have been retried to the attempt limit instead of
+  costing one page; the BMP check was strict enough to refuse real bitmaps; and
+  a response with no page breakdown silenced the truncation check.
+
+**Still to do for this feature**, carried into PR 21 and 22: the browser-side
+downscale to 2048px (a phone photo is 3-8 MB and `prebuilt-read` gains nothing
+above roughly 2000px on the long edge, so this is what keeps uploads inside
+F0's 4 MB), and applying the Terraform so the deployed worker has an endpoint.
+
+---
+
+## Known-uncertain spots this adds
+
+`rags/ocr.py` has not run against the live service. Everything in the suite is
+against a fake client, which proves the limits, the cache and the shape of the
+result but not the SDK's own behaviour - the same position `rags/index_schema.py`
+was in before 2026-12-16, and that one turned out to be right while most of the
+documentation online was wrong. The things to check on the first real call are:
+whether `AnalyzeResult.pages[].lines` is populated for `prebuilt-read` (the code
+falls back to `.content` if not, losing line structure), and whether F0 refuses
+a 3-page request outright or truncates it silently.

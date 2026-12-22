@@ -21,11 +21,21 @@ class RecipeDocumentOut(BaseModel):
     id: str
     filename: str
     visibility: str
-    status: Literal["pending", "processing", "indexed", "failed", "empty"]
+    # "ocr" is its own state rather than a longer "processing": reading a
+    # photo takes tens of seconds, and a client that can name the stage can
+    # say "reading your photo" instead of leaving a spinner to imply a hang.
+    status: Literal["pending", "processing", "ocr", "indexed", "failed", "empty"]
     title: str | None = None
     recipe_count: int = 0
     chunk_count: int = 0
     size_bytes: int = 0
+    # 0 for every upload that had a text layer, which is most of them. A
+    # non-zero value is the only way a client can tell that this recipe's text
+    # was read off pixels, and `ocr_confidence` is how well.
+    ocr_pages: int = 0
+    # None when no OCR ran, and also when the service returned no per-word
+    # confidences: "nothing to report" is not the same as "unreadable".
+    ocr_confidence: float | None = None
     attempts: int = 0
     error: str | None = None
     created_at: datetime

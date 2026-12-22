@@ -174,6 +174,52 @@ class IngestionSettings(BaseSettings):
     extract_metadata: bool = True
 
 
+class DocumentIntelligenceSettings(BaseSettings):
+    """Azure AI Document Intelligence - OCR for photos and scanned PDFs.
+
+    Blank endpoint means OCR is off, which is what tests, ``docker compose``
+    and ``uvicorn --reload`` get: an image upload then fails its own row with
+    "needs OCR, which is not configured" rather than taking anything down.
+
+    The three numeric limits are F0's, not ours, and they have to live in code
+    rather than in a comment. F0 returns **only the first two pages** of any
+    request and caps a file at **4 MB** (S0 allows 2000 pages and 500 MB), so
+    a 30-page scan has to fail its row with a readable reason instead of being
+    silently truncated to two pages and indexed as if it were whole.
+    """
+
+    model_config = SettingsConfigDict(**_COMMON, env_prefix="DOCUMENT_INTELLIGENCE_")
+
+    endpoint: str = ""
+    key: str = ""
+    # prebuilt-read, not prebuilt-layout: a recipe is not a form, chunking
+    # already finds the title/ingredients/method, and layout is $10 per 1,000
+    # pages against read's $1.50.
+    model_id: str = "prebuilt-read"
+    # F0's cap. Raise it with the SKU, never past what the SKU returns.
+    max_pages: int = 2
+    max_bytes: int = 4 * 1024 * 1024
+    # Below this many characters per page a PDF's text layer counts as absent,
+    # so OCR takes over. A born-digital recipe clears it by an order of
+    # magnitude; a scan with a stray header does not.
+    min_chars_per_page: int = 50
+    # OCR'd text is written back to blob under this prefix, keyed on the
+    # content hash. The worker retries on dequeue_count, and without the cache
+    # every retry would re-bill the same pages.
+    cache_prefix: str = "ocr-cache"
+    # Seconds to wait for the long-running analyse call before giving up and
+    # letting the message come back.
+    timeout_seconds: float = 120.0
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.endpoint.strip())
+
+    @property
+    def uses_key(self) -> bool:
+        return bool(self.key)
+
+
 class LLMSettings(BaseSettings):
     """Model deployments. ``chat_model``/``embedding_model`` are passed straight
     to ``init_chat_model`` / ``init_embeddings``, so they carry their provider
@@ -299,6 +345,9 @@ class Settings(BaseSettings):
     llm: LLMSettings = Field(default_factory=LLMSettings)
     ingestion: IngestionSettings = Field(default_factory=IngestionSettings)
     azure_openai: AzureOpenAISettings = Field(default_factory=AzureOpenAISettings)
+    document_intelligence: DocumentIntelligenceSettings = Field(
+        default_factory=DocumentIntelligenceSettings
+    )
     foundry: FoundrySettings = Field(default_factory=FoundrySettings)
     langfuse: LangfuseSettings = Field(default_factory=LangfuseSettings)
     mcp: MCPSettings = Field(default_factory=MCPSettings)

@@ -25,12 +25,28 @@ from rags.ingestion_queue import (
     QueueBackend,
     ReceivedMessage,
 )
+from rags.ocr import DocumentOcr, OcrNotPossible, OcrUnavailable
 from rags.parsers import ParseError, UnsupportedFileType
 
 logger = get_logger("app.worker")
 
 # Errors that mean "this file cannot be indexed, ever". No retry.
-PERMANENT_ERRORS = (UnsupportedFileType, ParseError, EmptyDocument, ValueError)
+#
+# ``OcrNotPossible`` is a ValueError and so already covered, but it is named
+# here anyway: a 30-page scan on the free tier is the most likely permanent
+# failure this pipeline will ever see, and reading the tuple should say so.
+# ``OcrUnavailable`` is a RuntimeError - the deployment is short a resource
+# rather than the file being wrong - but retrying it three times would not
+# conjure the resource, so it is permanent too, and the message says which of
+# the two it is.
+PERMANENT_ERRORS = (
+    UnsupportedFileType,
+    ParseError,
+    EmptyDocument,
+    OcrNotPossible,
+    OcrUnavailable,
+    ValueError,
+)
 
 
 class IngestionWorker:
@@ -43,6 +59,7 @@ class IngestionWorker:
         settings: Settings,
         embedder: Embedder,
         extractor: MetadataExtractor,
+        ocr: DocumentOcr | None = None,
     ) -> None:
         self.queue = queue
         self.clients = clients
@@ -50,6 +67,10 @@ class IngestionWorker:
         self.settings = settings
         self.embedder = embedder
         self.extractor = extractor
+        # None where Document Intelligence is unconfigured. The worker still
+        # runs; an image upload fails its own row with a message naming the
+        # missing endpoint.
+        self.ocr = ocr
         # Built on first use: ``require_search`` raises if Search is not
         # configured, which should fail a message, not the worker's startup.
         self._indexer: RecipeIndexer | None = None
@@ -89,6 +110,7 @@ class IngestionWorker:
                 self.settings,
                 self.embedder,
                 self.extractor,
+                ocr=self.ocr,
             )
         return self._indexer
 
@@ -143,6 +165,9 @@ class IngestionWorker:
 
             await crud.mark_processing(document.id)
 
+            # Bound out so the callback below closes over a plain string
+            # rather than over an ORM object whose session this block owns.
+            document_id = document.id
             indexer = self._get_indexer()
 
             try:
@@ -153,6 +178,13 @@ class IngestionWorker:
                     filename=document.filename,
                     source_blob=document.source_blob,
                     visibility=document.visibility,
+                    on_ocr_start=lambda: crud.mark_reading(document_id),
+                    on_ocr_done=lambda result: crud.record_ocr(
+                        document_id,
+                        pages=result.page_count,
+                        confidence=result.mean_confidence,
+                        cache_blob=result.cache_blob,
+                    ),
                 )
             except EmptyDocument as exc:
                 await crud.mark_empty(document.id, str(exc))
@@ -175,7 +207,16 @@ class IngestionWorker:
                 chunk_count=result.chunk_count,
                 recipe_count=result.recipe_count,
                 title=result.title,
+                ocr_pages=result.ocr_pages,
+                ocr_confidence=result.ocr_confidence,
+                ocr_cache_blob=result.ocr_cache_blob,
             )
+            # The three OCR columns are written twice on the happy path - once
+            # by `record_ocr` as soon as the text arrived, once here - with the
+            # same values. That is deliberate: the early write is what survives
+            # a failure between the two, and `IndexResult` carries the facts
+            # anyway, so re-stating them costs nothing and keeps `mark_indexed`
+            # a complete description of a finished document.
 
         await self.queue.complete(received)
         logger.info("Ingested %s: %d chunk(s)", message.document_id, result.chunk_count)

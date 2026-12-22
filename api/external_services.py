@@ -12,10 +12,11 @@ reach individual services through ``dependencies/`` (``get_database``,
 
 Always built: embedder, metadata extractor and JWKS client (all lazy, so free). Everything
 else is chosen with ``only=``: ``cosmos``, ``search``, ``blob``, ``database``,
-``queue``, ``graph``, ``worker``. A process asks for what it uses:
+``queue``, ``ocr``, ``graph``, ``worker``. A process asks for what it uses:
 the pantry server is ``only={"cosmos"}``, the eval CLI ``{"search", "blob"}``.
-Components imply what they depend on (``queue`` needs ``blob``), so asking for
-the queue never silently yields none.
+Components imply what they depend on (``queue`` needs ``blob``, ``ocr`` needs
+``blob`` for its result cache), so asking for the queue never silently yields
+none.
 
 Startup stays tolerant, as before: an unconfigured service is left ``None`` and
 reported by ``/health/ready`` rather than killing the process.
@@ -29,6 +30,7 @@ from collections.abc import Iterable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 
+from azure.storage.blob.aio import ContainerClient
 from jwt import PyJWKClient
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.store.base import BaseStore
@@ -44,16 +46,20 @@ from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor
 from rags.ingestion_queue import QueueBackend, create_queue_backend
 from rags.ingestion_worker import IngestionWorker
+from rags.ocr import DocumentOcr
 
 logger = get_logger("app.external")
 
-COMPONENTS = frozenset({"cosmos", "search", "blob", "database", "queue", "graph", "worker"})
+COMPONENTS = frozenset({"cosmos", "search", "blob", "database", "queue", "ocr", "graph", "worker"})
 
 # What a component cannot work without. Resolved transitively in ``create``.
 _IMPLIES: dict[str, frozenset[str]] = {
     "graph": frozenset({"cosmos"}),
     "queue": frozenset({"blob"}),
-    "worker": frozenset({"queue", "database", "search", "blob"}),
+    # OCR results are cached in the uploads container, keyed on the file's
+    # content hash, so that a worker retry does not re-bill the same pages.
+    "ocr": frozenset({"blob"}),
+    "worker": frozenset({"queue", "database", "search", "blob", "ocr"}),
 }
 
 
@@ -83,6 +89,7 @@ class ExternalServices:
     ingestion_queue: QueueBackend | None = None
     graph: CompiledStateGraph | None = None
     agent_store: BaseStore | None = None
+    ocr: DocumentOcr | None = None
     worker: IngestionWorker | None = None
     worker_task: asyncio.Task[None] | None = None
     _stack: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
@@ -101,6 +108,7 @@ class ExternalServices:
                 with_cosmos="cosmos" in wanted,
                 with_search="search" in wanted,
                 with_blob="blob" in wanted,
+                with_ocr="ocr" in wanted,
             )
             stack.push_async_callback(clients.aclose)
 
@@ -121,6 +129,8 @@ class ExternalServices:
             )
             if "database" in wanted:
                 external._build_database()
+            if "ocr" in wanted:
+                external._build_ocr()
             if "queue" in wanted:
                 await external._build_queue()
             if "worker" in wanted:
@@ -140,6 +150,24 @@ class ExternalServices:
             return
         self.database = Database(self.settings.sql)
         self._stack.push_async_callback(self.database.dispose)
+
+    def _build_ocr(self) -> None:
+        # Off without an endpoint, which is what tests, docker compose and
+        # `uvicorn --reload` get. An image upload then fails its own row with
+        # "needs OCR, which is not configured" instead of taking the process
+        # down - the same shape as Langfuse and App Insights.
+        if self.clients.document_intelligence_client is None:
+            logger.info("Document Intelligence not configured; photo uploads will not be read")
+            return
+        cache: ContainerClient | None = None
+        if self.clients.blob_client is not None:
+            cache = self.clients.require_blob_container()
+        self.ocr = DocumentOcr(
+            self.clients.document_intelligence_client,
+            self.settings.document_intelligence,
+            cache_container=cache,
+        )
+        # The client is closed by AzureClients.aclose, which owns it.
 
     async def _build_queue(self) -> None:
         # Queues live on the storage account, so no Blob config means no queue.
@@ -174,6 +202,7 @@ class ExternalServices:
             settings=self.settings,
             embedder=self.embedder,
             extractor=self.extractor,
+            ocr=self.ocr,
         )
         self.worker_task = asyncio.create_task(self.worker.run())
         self._stack.push_async_callback(self._stop_worker)

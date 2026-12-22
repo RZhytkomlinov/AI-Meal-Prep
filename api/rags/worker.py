@@ -8,9 +8,10 @@ Container Apps job does) or as a background task inside the API when
 Failure handling is the substance here. A message can fail for two very
 different reasons and they must not be treated alike:
 
-* **The file is the problem** - unsupported type, a scanned PDF with no text,
-  an empty document. Retrying is pointless. The message is completed, the row
-  is marked failed with a reason the user can read, and the queue moves on.
+* **The file is the problem** - unsupported type, an empty document, a scan
+  with more pages than the OCR tier will read. Retrying is pointless. The
+  message is completed, the row is marked failed with a reason the user can
+  read, and the queue moves on.
 * **We are the problem** - the embedding endpoint throttled, Search was
   briefly unavailable, the process was killed. Retrying is exactly right, so
   the message is abandoned and reappears. After ``INGEST_MAX_ATTEMPTS``
@@ -42,9 +43,10 @@ async def main(settings: Settings) -> None:
     if not settings.sql.configured:
         raise SystemExit("Azure SQL is not configured; the worker needs it for status rows")
 
-    # Search and Blob (via the queue), database and queue. No Cosmos, graph, auth
-    # or in-process worker.
-    external = await ExternalServices.create(settings, only={"database", "queue", "search"})
+    # Search and Blob (via the queue), database, queue and OCR. No Cosmos,
+    # graph, auth or in-process worker. OCR is where a photo upload is read,
+    # and it is the worker's job alone - never a request's.
+    external = await ExternalServices.create(settings, only={"database", "queue", "search", "ocr"})
     if external.database is None or external.ingestion_queue is None:
         await external.aclose()
         raise SystemExit("The worker needs Azure SQL and a configured ingestion queue")
@@ -56,6 +58,7 @@ async def main(settings: Settings) -> None:
         settings=settings,
         embedder=external.embedder,
         extractor=external.extractor,
+        ocr=external.ocr,
     )
 
     loop = asyncio.get_running_loop()

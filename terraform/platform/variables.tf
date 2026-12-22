@@ -129,6 +129,28 @@ variable "embedding_model" {
   EOT
 }
 
+variable "document_intelligence_sku" {
+  description = <<-EOT
+    SKU for the Document Intelligence account that OCRs photos and scanned
+    PDFs. F0 is free and is what this project runs on: roughly 500 pages a
+    month, but with two limits the code has to know about - it returns only
+    the first TWO pages of any request and refuses a file over 4 MB.
+    `DOCUMENT_INTELLIGENCE_MAX_PAGES` and `_MAX_BYTES` carry those, so moving
+    to S0 means raising both; leaving them at F0's values on S0 merely refuses
+    work the service would have done.
+
+    One F0 account per region per subscription. S0 is $1.50 per 1,000 pages
+    for prebuilt-read, and either way an account with no calls bills nothing.
+  EOT
+  type        = string
+  default     = "F0"
+
+  validation {
+    condition     = contains(["F0", "S0"], var.document_intelligence_sku)
+    error_message = "document_intelligence_sku must be F0 (free) or S0."
+  }
+}
+
 variable "developer_ip_address" {
   type        = string
   default     = ""

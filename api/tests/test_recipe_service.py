@@ -12,11 +12,11 @@ import pytest
 
 from config.llm import ModelFactory
 from cruds.recipe_document import RecipeDocumentCRUD
-from models.recipe_document import IngestionStatus
+from models.recipe_document import IngestionStatus, RecipeDocument
 from rags.embeddings import Embedder
 from rags.extraction import MetadataExtractor
 from rags.indexer import RecipeIndexer
-from rags.parsers import UnsupportedFileType
+from rags.parsers import ParseError, UnsupportedFileType
 from services.recipe_service import RecipeService, UploadTooLarge
 from tests.fakes import FakeContainerClient, FakeQueue, FakeSearchClient
 
@@ -133,7 +133,36 @@ async def test_unsupported_type_is_rejected_before_storing(service, user, contai
     asynchronously in the worker."""
     with pytest.raises(UnsupportedFileType):
         await service.accept_upload(
-            user=user, filename="photo.jpeg", content=b"\xff\xd8\xff\xe0x", content_type=None
+            user=user, filename="budget.xlsx", content=b"\x00\x01binary", content_type=None
+        )
+    assert container.blobs == {}
+
+
+async def test_a_photo_is_accepted_and_queued(service, user, container, queue):
+    """The upload path does not care that this one will need OCR - that is the
+    worker's business. What matters here is that a phone photo is no longer
+    refused at the door, which is where this feature used to end."""
+    document = await service.accept_upload(
+        user=user,
+        filename="IMG_4013.jpg",
+        content=b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 64,
+        content_type="image/jpeg",
+    )
+
+    assert document.status == "pending"
+    assert container.blobs
+    assert len(queue.sent) == 1
+
+
+async def test_a_file_named_as_a_photo_that_is_not_one_is_refused(service, user, container):
+    """Storing it would spend a page of the free monthly allowance on a file
+    that holds no picture."""
+    with pytest.raises(ParseError, match="not an image"):
+        await service.accept_upload(
+            user=user,
+            filename="recipe.png",
+            content=b"plain text, no PNG header",
+            content_type=None,
         )
     assert container.blobs == {}
 
@@ -232,3 +261,106 @@ async def test_list_is_scoped_and_filterable(session, user, user_service, servic
     assert await crud.list_for_user(other.id) == []
     assert len(await crud.list_for_user(user.id, status="pending")) == 2
     assert await crud.list_for_user(user.id, status="indexed") == []
+
+
+async def test_a_photo_over_the_ocr_limit_is_refused_at_upload(
+    service, user, container, settings, monkeypatch
+):
+    """A phone photo is routinely 3-8 MB and OCR refuses anything over 4 MB on
+    the free tier, so an image between the generic 10 MB upload cap and that
+    one used to be accepted, stored, queued, and then guaranteed to fail in the
+    worker - the asynchronous failure the check above it exists to avoid.
+    Everything needed to know that is in hand at upload time."""
+    monkeypatch.setattr(settings.document_intelligence, "max_bytes", 1024)
+
+    with pytest.raises(UploadTooLarge, match="read from images"):
+        await service.accept_upload(
+            user=user,
+            filename="IMG_4013.jpg",
+            content=b"\xff\xd8\xff\xe0\x00\x10JFIF" + b"\x00" * 4096,
+            content_type="image/jpeg",
+        )
+
+    assert container.blobs == {}
+
+
+async def test_a_text_file_is_not_held_to_the_ocr_limit(service, user, settings, monkeypatch):
+    """The OCR cap applies to what OCR reads. A 2 KB markdown file never
+    reaches the service, so holding it to a 1 KB limit would refuse an upload
+    that costs nothing."""
+    monkeypatch.setattr(settings.document_intelligence, "max_bytes", 1024)
+
+    document = await service.accept_upload(
+        user=user,
+        filename="big.md",
+        content=b"# Carbonara\n" + b"- 4 eggs\n" * 200,
+        content_type=None,
+    )
+
+    assert document.status == "pending"
+
+
+async def test_deleting_a_document_deletes_its_ocr_transcription(service, user, container, session):
+    """The cache holds the recipe's full text and is keyed on the file's
+    content hash, which cannot be recomputed once the bytes are gone. Without
+    the path recorded on the row, the transcription would outlive the blob, the
+    chunks and the row it belonged to."""
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=b"# Carbonara\n- 4 eggs\n", content_type=None
+    )
+    document.ocr_cache_blob = "ocr-cache/deadbeef.json"
+    container.blobs["ocr-cache/deadbeef.json"] = b'{"text": "400g spaghetti"}'
+    await session.commit()
+
+    await service.delete(document)
+
+    assert "ocr-cache/deadbeef.json" not in container.blobs
+    assert "ocr-cache/deadbeef.json" in container.deleted
+
+
+async def test_deleting_a_document_that_never_went_through_ocr_is_fine(service, user, container):
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=b"# Carbonara\n- 4 eggs\n", content_type=None
+    )
+
+    assert await service.delete(document) >= 0
+    assert document.ocr_cache_blob is None
+
+
+# --- what "retryable" means --------------------------------------------------
+#
+# `POST /recipes/{id}/retry` guards on `is_terminal` rather than on a list of
+# statuses, so that a status added later is covered without anyone having to
+# remember. It used to name `processing` alone, which the new `ocr` status then
+# walked straight past.
+
+
+@pytest.mark.parametrize(
+    "status",
+    [IngestionStatus.PENDING, IngestionStatus.PROCESSING, IngestionStatus.OCR],
+)
+def test_an_in_flight_document_is_not_terminal(status):
+    """Each of these already has a queue message behind it, so re-queueing adds
+    a second: the document is chunked, embedded and uploaded twice and the two
+    workers' status writes race. `ocr` is the one a user reaches for, because
+    reading a photo genuinely takes twenty seconds and looks stuck."""
+    document = RecipeDocument(status=status.value)
+
+    assert document.is_terminal is False
+
+
+@pytest.mark.parametrize(
+    "status",
+    [IngestionStatus.INDEXED, IngestionStatus.FAILED, IngestionStatus.EMPTY],
+)
+def test_a_finished_document_is_terminal(status):
+    document = RecipeDocument(status=status.value)
+
+    assert document.is_terminal is True
+
+
+def test_every_status_is_either_in_flight_or_terminal():
+    """A new status that nobody classified would silently become retryable
+    while a worker holds it."""
+    for status in IngestionStatus:
+        assert RecipeDocument(status=status.value).is_terminal in (True, False)

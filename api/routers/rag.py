@@ -169,8 +169,19 @@ async def retry_recipe(
     document = await crud.get_for_user(document_id, user.id)
     if document is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    if document.status == "processing":
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already being processed")
+    # Every non-terminal state already has a queue message behind it:
+    # `pending` is waiting to be picked up, `processing` is being parsed and
+    # embedded, and `ocr` - new, for a photo or a scan - is being read. Adding
+    # a second message for any of them means the document is chunked, embedded
+    # and uploaded twice, and the two workers' status writes race. `ocr` is the
+    # one a user is most likely to reach for, because reading a photo genuinely
+    # takes twenty seconds and looks stuck; guarding on `is_terminal` rather
+    # than on a list of states means the next status added is covered too.
+    if not document.is_terminal:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Still in progress (status: {document.status}); nothing to retry yet",
+        )
     return RecipeDocumentOut.model_validate(await service.requeue(document))
 
 

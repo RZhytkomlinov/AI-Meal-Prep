@@ -18,7 +18,7 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   exceptions/         error handlers
   dependencies/       FastAPI DI wiring
   agent/              LangGraph graph, state, nodes and tools
-  rags/               index schema, parsing, chunking, extraction,
+  rags/               index schema, parsing, OCR, chunking, extraction,
                       ingestion queue, worker, retrieval, allergen taxonomy
   evals/              retrieval evaluation: corpus, gold questions, metrics
   mcp_client/         MCP client the agent uses
@@ -73,15 +73,19 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `git rebase origin/main`, which conflicted across eight files once. And a
   local `main` that holds the pre-squash commits cannot fast-forward; reset it
   to `origin/main` rather than pulling.
-- **The notes are part of the change.** Every pull request updates `CLAUDE.md`
-  and `docs/implementation-plan.md` in the same commits as the code, not
-  afterwards: a phase that moved, a count that changed, a decision that was
-  taken, an item that turns out to have shipped already. Both files have gone
+- **The notes are part of the change.** Every pull request updates `CLAUDE.md`,
+  `docs/implementation-plan.md` and `docs/progress.md` in the same commits as
+  the code, not afterwards: a phase that moved, a count that changed, a decision that was
+  taken, an item that turns out to have shipped already. They have gone
   stale once - they still said Phases 3 and 4 were untouched four merged pull
   requests later - and a stale note is worse than none, because the next
-  session trusts it and acts on it. If a change genuinely leaves both files
+  session trusts it and acts on it. If a change genuinely leaves all three
   unaltered, say so in the pull request rather than leaving a reader to
   wonder whether it was forgotten.
+  The three divide as: `CLAUDE.md` is conventions and the operational facts
+  that bite, `docs/implementation-plan.md` is the phases and their reasoning,
+  `docs/progress.md` is where the work has got to, PR by PR, with dates. A
+  cold session reads the last one first.
 - **Never commit `.env`.** `.gitignore` and a pre-commit hook both block it.
   Add new settings to `.env.example` instead, with a comment.
 - **One Python version, everywhere.** `api/.python-version` pins 3.12 and
@@ -250,6 +254,16 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   expressed in azurerm 4.x at all - `azurerm_mssql_database` has no
   `use_free_limit` argument - so the SQL server and database are **adopted
   through `imports.tf`**, never recreated. Recreating them means paying.
+- **The Document Intelligence account is created, not adopted**, unlike the
+  OpenAI one. The abuse guardrail that makes that account un-recreatable
+  (`715-123420`) applies to model deployments, and this holds none; F0 carries
+  no soft-delete surprise either, so destroying and re-creating it is free in
+  both senses. It needs `custom_subdomain_name` - keyless Entra auth has
+  nothing to scope a token to on the regional endpoint - and a
+  `Cognitive Services User` assignment, which goes to the developer (who runs
+  the worker locally) and to the apps' identity. One F0 account per region per
+  subscription, and an account with no calls bills nothing, so it stays applied
+  between demos.
 - **Three resources are imported, not created**: the resource group, the SQL
   server + database, and the Azure OpenAI account + its deployments. The
   account is adopted because Cognitive Services soft-deletes on destroy and
@@ -333,6 +347,108 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `recipe_document` row and enqueues a message; a worker parses, chunks, tags,
   embeds and indexes. Upload returns 202 and the client polls
   `GET /recipes/{id}`. Do not move this work back into the request.
+- **OCR is the fallback, never the default, and that is the whole cost
+  story.** A photo or a scanned PDF has no text layer, so `rags/parsers.py`
+  *recognises* it - images by magic bytes, a PDF by its text layer yielding
+  under `DOCUMENT_INTELLIGENCE_MIN_CHARS_PER_PAGE` (50) characters a page - and
+  raises `NeedsOcr`. `rags/indexer.py` catches that at one point and calls
+  `rags/ocr.py`, whose text then goes through exactly the same chunking,
+  allergen tagging, extraction, embedding and indexing as a `.txt`. OCR'd text
+  is text; nothing downstream knows the difference. `parsers.py` stays
+  synchronous and network-free - the suite depends on it, and
+  `test_parsers_make_no_network_call` enforces it - so the cheap,
+  deterministic decision and the paid network call stay apart.
+  Four things keep this free, in order of how much each saves: born-digital
+  files never reach the service (most uploads, and
+  `test_a_born_digital_upload_never_reaches_the_service` asserts on the call
+  list rather than on behaviour); F0 is about 500 pages a month; the result is
+  cached in blob at `ocr-cache/<sha256-of-content>.json`, because the worker
+  abandons a message on a transient failure and every retry would otherwise
+  re-read the same photo; and an account with no calls bills nothing, so unlike
+  the search layer this one stays applied between demos.
+- **A two-byte magic number is not a magic number.** BMP's signature is `BM`,
+  which also begins "BMW chili" and "BMI-friendly lunches" - so for two commits
+  any text file starting with those letters was classified as an image and sent
+  to OCR, spending a page of the monthly allowance before failing as "this is
+  an image". Every other signature here is four bytes or longer, which is why
+  only this one needed fixing. What identifies a BMP is the **DIB header size
+  at offset 14**, one of seven documented values, because it is the one field a
+  BMP cannot omit - a decoder needs it to know which header layout it is
+  reading. `bfSize` at offset 2 is checked first and is *not* sufficient on its
+  own: it should hold the file's length and is widely written as zero or as the
+  pixel-data size by encoders that treat it as optional. Requiring it would
+  refuse real bitmaps, which `sniff_extension` now turns into a hard "is not an
+  image" rather than a fallback.
+- **A TIFF is a container, so its pages are counted, not assumed.**
+  `tiff_page_count` walks the IFD chain (bounded, and it refuses to revisit an
+  offset, or a file pointing a directory at itself is a two-line denial of
+  service). A flatbed scanner's default output for a two-sided page is one
+  multi-page TIFF, and reporting it as a single page hands `check_limits` a
+  number that defeats the cap entirely. HEIF can hold several images too and
+  its box structure needs a real parser, so `DocumentOcr.read` *also* compares
+  the page count the service reports against the cap afterwards: more pages
+  than the local estimate, and stopped at the cap, means the rest is missing.
+- **Deleting a document deletes its transcription.** The OCR cache holds the
+  recipe's full text and is keyed on the file's content hash, which cannot be
+  recomputed once the bytes are gone - so `recipe_document.ocr_cache_blob`
+  records the path while they still exist, and `purge_document` removes it
+  alongside the blob and the chunks. Without it the transcription outlived the
+  file, the chunks and the row it belonged to, in the same container, with
+  nothing left to connect it to a deletion request. The path is recorded only
+  when the write actually succeeded; a path for a write that did not happen
+  reads as evidence the text is there. It is written by `record_ocr` the moment
+  the text arrives, **not** by `mark_indexed`: embedding can throttle and the
+  index can reject a batch, so a document that reads fine and fails afterwards
+  would otherwise be deleted later with the transcription left behind and
+  nothing pointing at it.
+- **Retry guards on `is_terminal`, not on a list of statuses.** `pending`,
+  `processing` and `ocr` each already have a queue message behind them, so
+  re-queueing any of them has the document chunked, embedded and uploaded twice
+  with two workers racing to write its status. The guard used to name
+  `processing` alone, which `ocr` then walked straight past - and `ocr` is the
+  one a user reaches for, because reading a photo genuinely takes twenty
+  seconds and looks stuck. Asking the model rather than listing states means
+  the next status added is covered without anyone remembering to.
+- **An image over the OCR size cap is refused at upload, not in the worker.**
+  A phone photo is routinely 3-8 MB and F0 refuses anything over 4 MB, so one
+  between that and `INGEST_MAX_UPLOAD_BYTES` (10 MB) would be accepted, stored,
+  queued and then certain to fail - exactly the asynchronous failure the
+  unsupported-type check beside it exists to avoid. Text files are not held to
+  that limit, because they never reach the service.
+- **Two of F0's limits live in the code, and one of them is dangerous.** F0
+  refuses a file over 4 MB and **returns only the first two pages of any
+  request**. The page cap is the one to understand: a 30-page scan would come
+  back looking like a complete two-page document - indexed, green, searchable -
+  with 28 pages of ingredients missing, so an allergen on page nine would
+  simply not exist. `DocumentOcr.check_limits` therefore refuses it *before*
+  the call, as `OcrNotPossible`, with a sentence saying to upload the pages
+  separately. Raising `DOCUMENT_INTELLIGENCE_MAX_PAGES` past what the SKU
+  actually returns re-opens exactly that hole; raise the SKU first.
+- **A new platform output is read with `try`.** `terraform/app` reads the
+  platform layer's state, where a missing output is a hard error rather than a
+  null - so adding `document_intelligence_endpoint` to the outputs made the app
+  layer un-plannable, for the pipeline as well as a laptop, until somebody
+  applied `platform/` by hand. Since the platform layer is the one layer the
+  pipeline cannot apply, that would have left `Deploy -> plan` red in the
+  public Actions history this project offers as evidence. `try(..., "")` makes
+  it optional, and blank is the honest value: the app reads it as "OCR is off",
+  which is what a laptop already gets.
+- **Keyless OCR needs the custom subdomain.** The regional endpoint
+  `https://westeurope.api.cognitive.microsoft.com` names no resource, so a
+  bearer token has nothing to be scoped to and it accepts keys only.
+  `azurerm_cognitive_account.document_intelligence` sets
+  `custom_subdomain_name`, which is why `DOCUMENT_INTELLIGENCE_ENDPOINT` must
+  be the `https://di-<base>.cognitiveservices.azure.com` form.
+- **The API never OCRs.** `get_recipe_indexer` builds its `RecipeIndexer` with
+  `ocr=None` on purpose: handlers use it only to write a blob and to purge a
+  deleted document's chunks. A request that could OCR is a request that can
+  block for twenty seconds and bill a page. Only the worker passes `ocr=`, and
+  only `rags.worker` asks `ExternalServices` for the `ocr` component.
+- **`NeedsOcr` subclasses `ParseError` deliberately.** A caller with no OCR
+  already treats a `ParseError` as permanent and user-reportable, which is
+  right for a photo it cannot read; one with OCR catches the narrower type. It
+  carries `partial_text`, so a PDF with a thin layer is still indexed on that
+  text where OCR is unconfigured rather than being thrown away.
 - **Chunk by recipe, not by character count.** `rags/chunking.py` splits a
   file into recipes and each recipe into title / ingredients / method / notes,
   and prefixes every chunk with the recipe title. An ingredient list cut in
@@ -419,19 +535,24 @@ the UI has to be built from
 never been built or deployed.
 
 The only other thing left in Phase 4 is per-user rate limiting, keyed on the
-Entra `oid` rather than the IP. Phase 3 has barely
-started: the deployments are keyless and the retrieval evals are run and
-recorded, leaving tracing, Content Safety, offline agent evals and versioned
-prompts. **Phase 5 is new and not started**: photo and scanned-PDF upload
-through Document Intelligence `prebuilt-read`, called from the worker, with
-born-digital PDFs never reaching it - which pushed resume polish to Phase 6.
-`docs/implementation-plan.md` has the per-phase detail, including why
-`prebuilt-read` beats both gpt-4o vision and Tesseract here and what F0's
-two-page cap means for the code.
+Entra `oid` rather than the IP. Phase 3 has tracing (Langfuse, #15) and keyless
+deployments, and is short Content Safety, offline agent evals and versioned
+prompts. **Phase 5's code landed 2026-12-22** (#17): photo and scanned-PDF
+upload through Document Intelligence `prebuilt-read`, called from the worker,
+with born-digital PDFs never reaching it. What is left of it is the
+browser-side downscale and applying the account so the deployed worker has an
+endpoint. `docs/implementation-plan.md` has the per-phase detail, including why
+`prebuilt-read` beats both gpt-4o vision and Tesseract here; the retrieval
+notes above carry what F0's two-page cap means for the code.
+
+**`docs/progress.md` is the file to read first in a cold session.** It carries
+where the work has got to, pull request by pull request, with dates - including
+the seven planned on 2026-12-22 that take this from "deployed but unusable" to
+"deployed, demonstrable and on a resume".
 
 ### The one thing to know first
 
-**The suite now runs: 374 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 460 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
@@ -762,7 +883,7 @@ has not changed.
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
 - `origin` is the GitHub repo, **public**, and `main` is pushed and in sync.
-  Fourteen pull requests have merged: #1 settings injection and the
+  Sixteen pull requests have merged: #1 settings injection and the
   `ExternalServices` composition root, #2 both Terraform layers applied plus
   the eval numbers and Azure OpenAI auth, #3 mypy clean and the notes made
   true, #4 the retrieval scope taken off the model, #5 CI, #6 the Terraform
@@ -770,8 +891,10 @@ has not changed.
   Insights, #9 the Phase 5 plan, #10 the app layer and remote state, #11 the
   deploy identity and the platform apply, #12 the OIDC subject and the UI's
   app registration, #13 the notes after #12, #14 what the first `app/` apply
-  turned up, #15 Langfuse tracing on its own `TracerProvider`. (#16, this one,
-  points the UI at the auth endpoint that exists.) Branch from a freshly
+  turned up, #15 Langfuse tracing on its own `TracerProvider`, #16 the UI
+  pointed at the auth endpoint that exists. (#17, this one, reads photos and
+  scanned PDFs with Document Intelligence.) `docs/progress.md` lists the six
+  that follow it. Branch from a freshly
   fetched `origin/main`; merges are squashes, so see the convention above
   before stacking anything.
   Because the repository is public, nothing private belongs in it: the
