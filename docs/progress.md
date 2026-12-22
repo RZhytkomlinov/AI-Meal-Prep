@@ -990,7 +990,29 @@ the README and `CLAUDE.md` must not disagree about the test count.
 The count is checked for *agreement*, not against the live suite: collecting it
 from inside a test is circular, and a number one out is not a defect - but two
 files quoting different numbers is the state that makes a reader distrust both.
-It caught itself immediately, since adding these 18 tests moved the count from
-623 to 641 in two files.
+It caught itself immediately, since adding these tests moved the count in two
+files.
 
-641 passing, ruff and mypy clean.
+### What the first review found
+
+Both findings were in the new test file, which is the right place for them: the
+prose claims were spot-checked against the code and held - `compare_digest`,
+the 202 on upload, `POST /agent/stream`, the guard's regression test all exist
+as described.
+
+**The link check could vanish silently.** `documents()` is evaluated at import
+time to build the `parametrize` list, and pytest reports an empty parameter set
+as a **skip, not a failure** - confirmed by running one. A `ROOT` that stopped
+resolving to the repository root would have made the whole link check disappear
+without a word while the suite stayed green, which is exactly the silent rot
+the file was written to end. `test_the_documents_are_where_this_file_thinks_
+they_are` now guards the guard, and pointing `ROOT` one directory wrong was
+confirmed to turn it red.
+
+**The count check forbade mentioning a past count.** It compared the *sets* of
+every count in each file, so a sentence like "up from 596 before the first real
+run" in `CLAUDE.md` and not the README would have failed the suite for
+something that is not a defect - and the fix a reader reaches for is deleting
+the history. It compares the highest count in each file now.
+
+642 passing, ruff and mypy clean.

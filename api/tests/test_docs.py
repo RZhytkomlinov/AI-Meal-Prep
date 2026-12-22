@@ -30,6 +30,24 @@ def documents() -> list[pathlib.Path]:
     ]
 
 
+def test_the_documents_are_where_this_file_thinks_they_are():
+    """Guards the guard.
+
+    `documents()` is evaluated at import time to build the parametrize list,
+    and pytest reports an **empty parameter set as a skip, not a failure**.
+    So a `ROOT` that stopped resolving to the repository root - the test file
+    moves, `api/` grows a `src/` layer, the suite runs from an installed
+    package - would make the link check disappear without a word, while the
+    suite stayed green. That is exactly the silent rot this file exists to
+    end, so it gets its own assertion rather than being left to a skip count
+    nobody reads.
+    """
+    assert (ROOT / "README.md").is_file(), f"no README.md under {ROOT}"
+    assert (ROOT / "CLAUDE.md").is_file(), f"no CLAUDE.md under {ROOT}"
+    assert (ROOT / "docs" / "adr").is_dir(), f"no docs/adr under {ROOT}"
+    assert len(documents()) > 5, "the document list collapsed; ROOT is probably wrong"
+
+
 @pytest.mark.parametrize("document", documents(), ids=lambda p: p.name)
 def test_every_relative_link_resolves(document: pathlib.Path):
     """A moved file leaves a link behind, and nobody clicks their own README."""
@@ -58,11 +76,18 @@ def test_the_readme_and_claude_md_agree_on_the_test_count():
     from inside a test is circular, and a count that is one out is not a
     defect. What is checked is that the two files do not disagree, which is
     the state that makes a reader distrust both.
+
+    The comparison is on the **highest** count in each file, not on the set of
+    all of them. Comparing sets forbids either file from mentioning a past
+    count - and `CLAUDE.md` is a file that explains why things are the way
+    they are, so "up from 596 before the first real run" is a sentence it will
+    plausibly want to carry. The fix a reader would reach for in that case is
+    deleting the history, which is the wrong one.
     """
     pattern = re.compile(r"(\d{3,4}) (?:tests|passed|passing)")
-    readme = set(pattern.findall((ROOT / "README.md").read_text(encoding="utf-8")))
-    claude = set(pattern.findall((ROOT / "CLAUDE.md").read_text(encoding="utf-8")))
+    readme = [int(n) for n in pattern.findall((ROOT / "README.md").read_text(encoding="utf-8"))]
+    claude = [int(n) for n in pattern.findall((ROOT / "CLAUDE.md").read_text(encoding="utf-8"))]
     assert readme and claude, "neither file quotes a test count any more"
-    assert readme == claude, (
-        f"README.md says {sorted(readme)} tests and CLAUDE.md says {sorted(claude)}"
+    assert max(readme) == max(claude), (
+        f"README.md's highest test count is {max(readme)} and CLAUDE.md's is {max(claude)}"
     )
