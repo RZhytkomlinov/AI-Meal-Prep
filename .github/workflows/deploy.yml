@@ -195,6 +195,30 @@ jobs:
         if: inputs.action == 'destroy'
         run: terraform destroy -input=false -auto-approve -no-color
 
+      # The UI has no build step, so "deploying" it is writing one config file
+      # and uploading the folder. The deployment token is read here rather than
+      # stored as a secret: this job's identity is already Contributor on the
+      # resource group, so it can ask for the token it needs and nothing
+      # long-lived is kept. `--env production` is what puts it on the default
+      # hostname rather than in a preview environment.
+      - name: Deploy the UI
+        if: inputs.action == 'apply'
+        run: |
+          terraform output -raw ui_config_js > ../../simple_ui/config.js
+          echo "::group::config.js"
+          cat ../../simple_ui/config.js
+          echo "::endgroup::"
+          token="$(az staticwebapp secrets list \
+            --name "$(terraform output -raw ui_name)" \
+            --resource-group "$(terraform output -raw resource_group_name)" \
+            --query properties.apiKey -o tsv)"
+          npx --yes @azure/static-web-apps-cli@2 deploy ../../simple_ui \
+            --deployment-token "$token" \
+            --env production
+        env:
+          # The CLI otherwise tries to open a browser to pick a subscription.
+          SWA_CLI_DEPLOY_DRY_RUN: "false"
+
       - name: Where it landed
         if: inputs.action == 'apply'
         run: |
@@ -207,9 +231,14 @@ jobs:
             echo "| UI | $(terraform output -raw ui_url) |"
             echo "| Image | \`${{ github.sha }}\` |"
             echo
-            echo "The UI still needs building with these values:"
+            echo "The UI was uploaded with this configuration:"
             echo
+            echo '```js'
+            terraform output -raw ui_config_js
             echo '```'
-            terraform output -raw ui_env_fragment
-            echo '```'
+            echo
+            echo "One by-hand step remains: add the UI's own origin to the"
+            echo "**AIB2BSaaS Frontend** registration's SPA redirect URIs."
+            echo "Terraform holds no Graph permissions, and an unregistered"
+            echo "origin fails with AADSTS50011."
           } >> "$GITHUB_STEP_SUMMARY"

@@ -22,7 +22,7 @@ stale note is worse than none, because the next session trusts it.
 | | |
 |---|---|
 | Suite | 583 passing; `ruff check`, `ruff format --check` and `mypy` clean |
-| Branch | `main`, 18 pull requests merged |
+| Branch | `main`, 19 pull requests merged |
 | Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
 | UI | Static Web App exists, has never been built or deployed |
@@ -44,11 +44,15 @@ before merging.
 |---|---|---|
 | 17 | **Document extraction**: photos and scanned PDFs through Document Intelligence (Phase 5) | **merged** 2026-12-22, `a300a61` |
 | 18 | **Per-user rate limiting** keyed on the Entra object id (finishes Phase 4) | **merged** 2026-12-22, `316f65a` |
-| 19 | **Content Safety** on user input and on retrieved recipe chunks (Phase 3) | in review |
-| 20 | Versioned prompts and offline agent evals (finishes Phase 3) | not started |
-| 21 | A UI that actually exercises the API: sign in, upload a photo, plan a week | not started |
-| 22 | Deploy the UI and the OCR account from the pipeline; verify end to end | not started |
+| 19 | **Content Safety** on user input and on retrieved recipe chunks (Phase 3) | **merged** 2026-12-22, `04b0061` |
+| 20 | **A UI that actually exercises the API**: sign in, upload a photo, plan a week | in review |
+| 21 | Apply the platform layer, deploy, and verify OCR end to end on the free tier | not started |
+| 22 | Versioned prompts and offline agent evals (finishes Phase 3) | not started |
 | 23 | README, ADRs and the write-up this project exists to be | not started |
+
+The last two swapped places on 2026-12-22. The UI came first because nothing
+else makes the thing demonstrable: offline evals improve a system nobody can
+look at, and the stated goal is a deployed application somebody can be shown.
 
 The ordering is not arbitrary. 17 to 20 are backend features that CI can prove
 on its own. 21 needs 17 to exist before there is anything worth showing. 22 is
@@ -418,6 +422,75 @@ is only as good as the page you read before writing it.** Two rounds of careful
 reasoning about an API's behaviour were worth less than five minutes with its
 documentation, and one of them had made the system strictly less safe than
 before the review that produced it.
+
+---
+
+## PR 20 - a UI that exercises the API
+
+**What it replaces.** `simple_ui/` was 281 lines of React behind Vite that
+rendered two states: a "Sign in with Microsoft" button, and "You are logged in"
+with a sign-out button. `/agent/run`, `/agent/stream`, `/agent/resume`, every
+rag route and both `PUT /users/me/...` routes had no caller anywhere in the
+repository. Deploying it proved the auth chain and nothing else.
+
+**What it is now.** Four files and a vendored library:
+
+```
+index.html   the markup, one section per thing the API does
+styles.css   moderate CSS - one column, system fonts, no framework
+app.js       MSAL sign-in, the API calls, the browser-side photo downscale
+config.js    where it points; regenerated at deploy time, committed blank
+vendor/      @azure/msal-browser 5.32.0, pinned and committed
+```
+
+It does allergies (`PUT /users/me/allergies`), upload with polling through
+`pending → processing → ocr → indexed`, retry, delete, search, and the planner
+including both of its human-in-the-loop stops - the clarifying question and the
+grocery review, with an edited quantity sent as an `edit` decision rather than
+an `approve`.
+
+**Three decisions worth the paragraph each.**
+
+*No build step.* There is no `package.json`. What is in the folder is what gets
+deployed, so the served page can be read in view-source and compared against
+the repository, and deploying is an upload rather than a build - which is also
+what let the deploy workflow take the UI over completely: it writes `config.js`
+from a Terraform output and uploads the folder, reading the Static Web App's
+deployment token with the identity it already has rather than holding it as a
+GitHub secret.
+
+*MSAL is vendored, not loaded from a CDN.* Nobody rebuilds a page that has no
+build step. A CDN reference with no integrity hash would let a third party
+change the script that handles the access tokens, under a page that otherwise
+never changes - so the library is committed, the version is in
+`vendor/README.md`, and `.gitattributes` stops line-ending conversion from
+changing its bytes, which is what makes it checkable against what npm
+published. (The first draft of this PR reached for a CDN with an SRI hash and
+got the hash wrong, which would have blocked the script outright. Vendoring has
+no hash to get wrong.)
+
+*`config.js` ships with the ids blank.* A plausible-looking placeholder fails
+with an Entra error about the application, which reads like a broken
+registration; a blank one makes the page refuse to start and name the missing
+key. The page checks the shape too - an `API_SCOPE` without a `/` in it signs
+in cleanly and then 401s every call, with the real reason
+(`InvalidAudienceError`) only in the server's log.
+
+**The browser-side downscale, which is the last of Phase 5.** F0 Document
+Intelligence refuses a file over 4 MB; a phone photo is routinely 3-8, and the
+API refuses those at upload rather than accepting one certain to fail in the
+worker. `app.js` reduces an image to 2048px on the long edge first, which turns
+that refusal into a successful read - 2048 being comfortably more than
+`prebuilt-read` needs for printed text. It only touches what a canvas can
+decode: a PDF re-encoded as an image would lose its text layer and start
+costing OCR pages, and a HEIC the browser cannot decode is sent as it is and
+may still be refused, which is honest rather than silently corrupting it.
+
+**What is verified and what is not.** The page was served and loaded in a real
+browser: it parses, MSAL initialises, the configuration guard fires with the
+file as committed, and every panel renders. Nothing here has yet talked to a
+running API or completed a sign-in - that is PR 21, which is also where the
+redirect URI gets registered by hand.
 
 ---
 

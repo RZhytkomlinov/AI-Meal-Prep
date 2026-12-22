@@ -25,7 +25,7 @@ api/                  FastAPI service (flat layout - api/ is the import root)
   mcp_servers/        three standalone MCP tool servers
   alembic/            migrations
   tests/              pytest; no Azure needed
-simple_ui/            Vite + React + MSAL sign-in
+simple_ui/            the client: static HTML/CSS/JS, MSAL, no build step
 terraform/            platform/, search/ and app/ layers; see its README
 docs/                 architecture notes, Azure inventory, ADRs
 ```
@@ -103,8 +103,8 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `ENTRA_CLIENT_ID` and `VITE_API_SCOPE` are built from, because it is the
   audience the API validates against. `AIB2BSaaS Frontend` (`bcd46a71-...`)
   is the **UI**: it holds the SPA redirect URIs and exposes nothing, and it
-  is what `VITE_AZURE_CLIENT_ID` must be. `ui_env_fragment` emitted the API's
-  id for both until 2026-12-21, which asks Entra to sign the UI in as a
+  is what the UI's `AZURE_CLIENT_ID` must be. The Terraform output emitted the
+  API's id for both until 2026-12-21, which asks Entra to sign the UI in as a
   registration that has no SPA redirect URI at all - AADSTS50011, whose
   message is about redirect URIs and says nothing about client ids.
   `entra_ui_client_id` carries it, blank meaning "one registration does
@@ -115,16 +115,34 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   `AzureADandPersonalMicrosoftAccount`, while the API pins its issuer to one
   tenant - so a personal Microsoft account can sign in and will then be
   rejected, because its tokens carry the MSA tenant in `iss`.
-- **The UI is a sign-in proof, not an application.** `simple_ui/` is 281 lines
-  across four files - 183 of them JavaScript, the rest a stylesheet - and
-  renders exactly two states: a "Sign in with Microsoft" button, and "You are
-  logged in" with one line of text and a sign-out button.
-  There is no chat, no profile, no allergy editing and no recipe upload, so
-  `/agent/run`, `/agent/stream`, `/agent/resume`, the rag routes and the
-  `PUT /users/...` routes have no caller anywhere. Its package is still named
-  `msal-sso-app`, which is what it is. Deploying it proves the auth chain end
-  to end and nothing else - worth knowing before promising anybody a demo of
-  the meal planner.
+- **The UI is a working client now, and it has no build step.** `simple_ui/`
+  was 281 lines of React behind Vite that rendered two states - a sign-in
+  button and "You are logged in" - so `/agent/*`, the rag routes and the
+  `PUT /users/...` routes had no caller anywhere. It is now four files
+  (`index.html`, `styles.css`, `app.js`, `config.js`) plus a vendored
+  `@azure/msal-browser`, and it exercises allergies, upload with polling,
+  retry, delete, search and the planner including both human-in-the-loop
+  stops. Three things about that shape are deliberate. **No `package.json`**:
+  what is in the folder is what is deployed, so the served page can be read in
+  view-source and compared with the repository, and the deploy step is an
+  upload rather than a build. **MSAL is vendored, not from a CDN**: nobody
+  rebuilds a page with no build step, and a CDN reference with no integrity
+  hash would let a third party change the script that holds the access tokens
+  under a page that otherwise never changes; `simple_ui/vendor/README.md` names
+  the version and where it came from, and `.gitattributes` keeps its bytes
+  exactly as npm published them. And **`config.js` ships with the ids blank**,
+  because a plausible-looking placeholder fails with an Entra error about the
+  application, which reads like a broken registration, while a blank one makes
+  the page say what is actually missing before it tries to sign in.
+- **A photo is downscaled in the browser, which is the only place it can be.**
+  F0 Document Intelligence refuses a file over 4 MB and a phone photo is
+  routinely 3-8, so the API refuses those at upload - correctly, since
+  accepting one means an asynchronous failure. `app.js` reduces an image to
+  2048px on the long edge before uploading, which turns that refusal into a
+  successful read. It only touches what a canvas can decode (JPEG, PNG, WebP):
+  a PDF re-encoded as an image would lose its text layer and start costing OCR
+  pages, and a HEIC the browser cannot decode is sent as-is and may still be
+  refused, which is the honest outcome rather than a silent corruption.
 - **The UI called an endpoint that does not exist.** It fetched `GET /auth`
   while the API exposes `GET /auth/me`, so sign-in completed and then 404'd,
   every time. Fixed 2026-12-21. The path had been wrong since before the
@@ -132,17 +150,20 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   deployed UI could not reach the API missed this fourth one: a reviewer
   checking a URL's host does not automatically check its path. `/auth/me`
   returns `UserOut` as JSON, so the UI parses it rather than reading text.
-- **The UI's env is `ui_env_fragment`, and the two sides must be compared.**
-  Everything `simple_ui/src` reads via `import.meta.env` has to appear in
-  `terraform/app/outputs.tf`, and nothing else should. It emitted
+- **The UI's configuration is `ui_config_js`, and the two sides must be
+  compared.** Every key `simple_ui/app.js` reads off `window.APP_CONFIG` has to
+  appear in `terraform/app/outputs.tf`, and nothing else should. Check it with
+  `grep -o 'CONFIG\.[A-Z_]*' simple_ui/app.js` against the output whenever
+  either side changes. Its predecessor, `ui_env_fragment`, emitted
   `VITE_API_BASE_URL`, which nothing read, while omitting `VITE_API_SCOPE` and
-  `VITE_AZURE_REDIRECT_URI`, which the UI requires - and `App.jsx` hardcoded
+  `VITE_AZURE_REDIRECT_URI`, which the UI required - and `App.jsx` hardcoded
   `http://localhost:8000/auth` regardless, so a deployed UI called the
-  visitor's own machine and the browser blocked it as mixed content. Check it
-  with `grep -ro 'import.meta.env.[A-Z_]*' simple_ui/src` against the output
-  whenever either side changes. `VITE_AZURE_REDIRECT_URI` must also be
-  registered as a SPA redirect URI by hand; Terraform holds no Graph
-  permissions, and an unregistered one fails with AADSTS50011.
+  visitor's own machine and the browser blocked it as mixed content. The output
+  now writes the whole file rather than a fragment to merge, and the deploy
+  workflow writes it and uploads the folder in one step, so there is no longer
+  a build to forget. `AZURE_REDIRECT_URI` must still be registered as a SPA
+  redirect URI by hand; Terraform holds no Graph permissions, and an
+  unregistered one fails with AADSTS50011.
 - **A list-typed setting must arrive as JSON.** `cors_origins` is the only
   one, and pydantic-settings parses any complex type out of the environment as
   JSON - so `CORS_ORIGINS=https://ui.example.net` is not a one-element list, it
@@ -668,14 +689,15 @@ lesson is the one this repository keeps relearning: **a green pipeline is
 evidence that Terraform agreed with itself, not that anything works.** Probe
 the thing - `/health/ready`, and a real query through the app's own engine.
 
-Two jobs remain before the deployment can actually sign anybody in, neither
-of which Terraform can do because it holds no Graph permissions: the Static
-Web App's origin
-(`https://thankful-plant-0e5aad803.3.azurestaticapps.net`) has to be added by
-hand to the **`AIB2BSaaS Frontend`** registration's SPA redirect URIs, and
-the UI has to be built from
-`terraform -chdir=terraform/app output -raw ui_env_fragment`. The UI has
-never been built or deployed.
+**One job remains before the deployment can sign anybody in**, and Terraform
+cannot do it because it holds no Graph permissions: the Static Web App's
+origin (`https://thankful-plant-0e5aad803.3.azurestaticapps.net`) has to be
+added by hand to the **`AIB2BSaaS Frontend`** registration's SPA redirect
+URIs. The other job is gone - the UI has no build step since #20, and the
+deploy workflow writes `config.js` from `ui_config_js` and uploads the folder
+to the Static Web App itself, reading the deployment token with the identity
+it already has rather than holding it as a secret. The UI has still never been
+uploaded.
 
 **Phase 4 closed on 2026-12-22** with per-user rate limiting (#18), keyed on
 the Entra `oid` rather than the IP; the conventions section above says why
