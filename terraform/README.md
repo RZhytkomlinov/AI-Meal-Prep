@@ -1,10 +1,11 @@
 # Infrastructure
 
-Two root configurations, each named for what is in it.
+Three root configurations, each named for what is in it.
 
 ```
-platform/   the stores, the model, observability, identity - applied once, left alone
+platform/   the stores, the models, observability, identity - applied once, left alone
 search/     Azure AI Search, and nothing else
+app/        the registry, the container apps and the static site - stood up for a demo, torn down after
 ```
 
 A layer here is one Terraform state file, and a state file is the unit you can

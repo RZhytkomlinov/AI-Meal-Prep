@@ -2,14 +2,14 @@
 
 A running log of what is done, what is being done now, and what is left, kept
 so that a session that starts cold can pick the work up without reading
-fourteen merged pull requests.
+twenty-three merged pull requests.
 
 The division of labour between the three documents:
 
 | File | Holds |
 |---|---|
 | `CLAUDE.md` | Conventions, and the operational facts that bite - how to run things, what breaks, why a decision was taken. |
-| `docs/implementation-plan.md` | The six phases, their contents and their reasoning. The *what and why*. |
+| `docs/implementation-plan.md` | The seven phases, their contents and their reasoning. The *what and why*. |
 | **this file** | The *where we are*, PR by PR, with dates. Read this one first. |
 
 Updated in the same commit as the code it describes, like the other two. A
@@ -17,21 +17,29 @@ stale note is worse than none, because the next session trusts it.
 
 ---
 
-## Where it stands (2026-12-22)
+## Where it stands (2026-12-23)
 
 | | |
 |---|---|
-| Suite | 584 passing; `ruff check`, `ruff format --check` and `mypy` clean |
-| Branch | `main`, 19 pull requests merged |
-| Azure | all three Terraform layers applied; the deployment answers `{"ready": true}` on all five checks |
+| Suite | 642 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Branch | `main`, 23 pull requests merged |
+| CI | lint, types, tests **and the agent eval** on every push and pull request |
+| Azure | all three Terraform layers applied; `/health/ready` answers 200 with all five dependencies green **against real data-plane calls** |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
-| UI | Static Web App exists, has never been built or deployed |
+| UI | deployed and serving: `https://thankful-plant-0e5aad803.3.azurestaticapps.net` |
 | Standing cost | ACR Basic, $0.1666/day. Everything else is free-tier or scale-to-zero. |
 
-**Phases 0, 1, 2 and 4 are done.** **Phase 3** has tracing, keyless
-deployments and content safety, and is missing offline agent evals and
-versioned prompts. **Phase 5** - photo and scanned-PDF upload - has landed its code and
-is waiting on a Terraform apply and the browser-side downscale; see below.
+**Phases 0 to 5 are complete.** Phase 3 was the last of them to close, on
+2026-12-22, with versioned prompts and the offline agent eval (#22).
+**Phase 6** - the write-up - has its README and its ten ADRs (#23); the demo
+recording is the one piece of it left, and it needs a person.
+
+**Two things remain, and neither is code.** Nobody has completed an
+interactive MSAL sign-in against the deployed UI - everything underneath it has
+been exercised with the developer's own Azure credential or through the service
+layer, but the round trip itself needs the account holder in a browser. And the
+deployment should be torn down once the demo is recorded, because ACR Basic
+bills whether or not anyone is looking.
 
 ---
 
@@ -45,10 +53,15 @@ before merging.
 | 17 | **Document extraction**: photos and scanned PDFs through Document Intelligence (Phase 5) | **merged** 2026-12-22, `a300a61` |
 | 18 | **Per-user rate limiting** keyed on the Entra object id (finishes Phase 4) | **merged** 2026-12-22, `316f65a` |
 | 19 | **Content Safety** on user input and on retrieved recipe chunks (Phase 3) | **merged** 2026-12-22, `04b0061` |
-| 20 | **A UI that actually exercises the API**: sign in, upload a photo, plan a week | in review |
-| 21 | Apply the platform layer, deploy, and verify OCR end to end on the free tier | not started |
-| 22 | Versioned prompts and offline agent evals (finishes Phase 3) | not started |
-| 23 | README, ADRs and the write-up this project exists to be | not started |
+| 20 | **A UI that actually exercises the API**: sign in, upload a photo, plan a week | **merged** 2026-12-22, `91630d9` |
+| 21 | Apply the platform layer, deploy, and verify OCR end to end on the free tier | **merged** 2026-12-22, `8cf1a94` |
+| 22 | Versioned prompts and offline agent evals (finishes Phase 3) | **merged** 2026-12-22, `cc25e89` |
+| 23 | README, ADRs and the write-up this project exists to be | **merged** 2026-12-23, `85f1e25` |
+
+All seven are in. Each landed green on CI and was reviewed twice, and the
+reviews were worth their cost: one of them found that the agent eval's headline
+metric could report a violation rate of 0.0% for a run that served an allergen,
+which is the one number the whole harness exists to produce.
 
 The last two swapped places on 2026-12-22. The UI came first because nothing
 else makes the thing demonstrable: offline evals improve a system nobody can
@@ -155,10 +168,13 @@ of the six were consequences the first round had not followed far enough:
   costing one page; the BMP check was strict enough to refuse real bitmaps; and
   a response with no page breakdown silenced the truncation check.
 
-**Still to do for this feature**, carried into PR 21 and 22: the browser-side
-downscale to 2048px (a phone photo is 3-8 MB and `prebuilt-read` gains nothing
-above roughly 2000px on the long edge, so this is what keeps uploads inside
-F0's 4 MB), and applying the Terraform so the deployed worker has an endpoint.
+**Still to do for this feature** when this landed, and both since done: the
+browser-side downscale to 2048px (a phone photo is 3-8 MB and `prebuilt-read`
+gains nothing above roughly 2000px on the long edge, so this is what keeps
+uploads inside F0's 4 MB), which came with the UI in PR 20; and applying the
+Terraform so the deployed worker has an endpoint, which happened in PR 21 -
+after which the deployed worker read a photographed recipe at 0.993 mean
+confidence.
 
 ---
 
@@ -1049,5 +1065,79 @@ is about redirect URIs and says nothing about the port, so the natural
 conclusion is a broken app registration. `simple_ui/README.md` already said
 this correctly, down to "not `http://127.0.0.1:3000`"; the file a newcomer
 reads first did not. It now gives the command and the reason.
+
+642 passing, ruff and mypy clean.
+
+---
+
+## PR 24 - the notes made true again
+
+**What it does.** No code. Six places in the three documents still described a
+project that had been finished out from under them.
+
+The convention says every pull request updates `CLAUDE.md`,
+`docs/implementation-plan.md` and this file in the same commits as the code,
+and every one of the seven did. What none of them updated was the *summary* at
+the top of this file - the table a cold session reads first - because each PR
+appended its own section and nothing in that section's diff points at the
+header four hundred lines above it. So the header still said **584 passing**
+against a suite of 642, **19 pull requests** against 23, "UI: Static Web App
+exists, has never been built or deployed" against a UI that is deployed and
+serving, Phase 3 "missing offline agent evals and versioned prompts" against
+PR 22, and Phase 5 "waiting on a Terraform apply" against PR 21.
+
+Four more of the same kind. The plan-of-seven table below the header had 20 as
+"in review" and 21, 22 and 23 as "not started", all four merged. PR 17's
+section carried "still to do for this feature, carried into PR 21 and 22" for
+two things both of those PRs did. `CLAUDE.md` said "**Sixteen** pull requests
+have merged" and then listed twenty-two of them, and pointed at "the five that
+follow it" in a file where none follow. And the implementation plan held a
+`## Phase 6` with a `~3-4 days` estimate and no status, while four files said
+"all six phases are complete" - a contradiction with an honest answer, which is
+that the phases are numbered 0 to 6 and "six" means 0 to 5. The plan says so
+now, and Phase 6 carries what it has (the README, the ten ADRs, the eval
+numbers) and what it has not (the recording).
+
+**Then the two documents the convention does not name.** Checking every
+tracked `.md` rather than the three found worse than a stale count.
+
+`terraform/README.md` opened with "**Two** root configurations", listed
+`platform/` and `search/`, and then carried a `## app/ - the deployment`
+section of its own further down. The same disease as the header above it: a
+summary written when it was true and never re-read.
+
+`docs/azure-resources.md` was the one that mattered. Its inventory predated
+five services - the ingestion queue, Document Intelligence, Content Safety, Log
+Analytics, and the whole app layer - and still described the models as living
+in an "Azure AI Foundry project", which `README.md` corrected in #23 to the
+classic `kind: OpenAI` account it actually is. Its role table claimed the app
+identity holds `Search Index Data Reader`, which nothing assigns, and omitted
+`Storage Queue Data Contributor`, which something does and which has its own
+data plane.
+
+And its SQL grant block told the reader to run
+`ALTER ROLE db_ddladmin ADD MEMBER`, commented "migrations also need DDL" -
+which is **the exact opposite of the decision `CLAUDE.md` records**. Nothing
+runs alembic at startup; migrations are the admin's job, from a developer's
+machine, before the image that needs them. Anybody following this file would
+have handed the internet-facing container the right to alter the schema, for a
+reason the project had already considered and rejected. A stale count makes a
+reader distrust a document. A stale instruction makes them do the wrong thing,
+and this one was a security decision reversed by a comment nobody re-read.
+
+**Why the per-PR convention did not catch any of this.** It is the same
+blindness the README had, written up in #23: a claim rots relative to a fact
+somewhere else, and no diff points at it. The convention names three files, and
+a reviewer checks that the file was touched - which it was, every time, at the
+bottom. Two of the three documents fixed here are not even on that list.
+
+The fix is not another rule, because the rule was followed. It is knowing that
+**a summary at the top of an append-only document is the least likely paragraph
+in a repository to be true**, and reading it whenever the thing it summarises
+changes - and that a file nobody edits is not a file nobody follows.
+
+What is left is in the header: an interactive sign-in nobody has done, a demo
+nobody has recorded, and a deployment that bills $0.1666 a day until it is torn
+down. None of it is code.
 
 642 passing, ruff and mypy clean.
