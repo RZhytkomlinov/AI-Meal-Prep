@@ -93,19 +93,29 @@ LangGraph's `CosmosDBSaver` requires it.
 | `checkpoints` | LangGraph state, keyed `<thread_id>::<checkpoint_id>` |
 
 `agent/persistence.py` also refers to an `agent_memory` container partitioned
-on `/prefix`, which **Terraform does not create** and nothing calls yet. Both
-Cosmos classes fall back to in-memory when a container is missing, but they do
-not announce it the same way, and the difference matters because the deployed
-state is a missing `agent_memory`. A checkpointer that cannot open its
-container short-circuits to `_in_memory()`, so `durable` goes false and the
-startup line says so. The **store** does not: `_create_store` catches its own
-failure, logs `Could not open the Cosmos store; using in-memory` and returns an
-`InMemoryStore`, after which the next statement logs
-`Graph persistence: Cosmos DB (database ...)` with `durable=True` regardless.
-So that line reports the checkpointer only. **The store's own
-`logger.exception` is the one to look for**, and seeing "Cosmos DB" on the
-persistence line says nothing about whether a fact written by `remember()`
-survives a restart.
+on `/prefix`, which **Terraform does not create** and nothing calls yet. A
+missing container is not by itself what decides whether the store is durable:
+`AsyncCosmosDBStore.setup()` calls `create_database_if_not_exists` and then
+`create_container_if_not_exists` on `/prefix`, so where the credential may
+create a container it makes `agent_memory` rather than falling back. **The
+condition is the credential, not the container.** With key auth - the local
+emulator - it is created and the store is real. Deployed keyless it is not:
+creating a container is a control-plane operation and
+`Cosmos DB Built-in Data Contributor` is a data-plane role, so `setup()` is
+refused, `_create_store` catches it and returns an `InMemoryStore`.
+
+**The line that says which you got is `Agent graph compiled with ...`**, from
+`external_services.py`, because `Persistence.describe()` prints both class
+names: `CosmosDBSaver/AsyncCosmosDBStore` when both are real,
+`CosmosDBSaver/InMemoryStore` when only the store fell back. It is an ordinary
+INFO line on every startup, and it is the whole answer. Two nearby lines are
+not. `Graph persistence: Cosmos DB (database ...)` names the database and is
+logged with `durable=True` even when the store has already fallen back - and
+when the *checkpointer* is the half that failed, `create_persistence` returns
+before reaching it, so it is not logged at all. And the store's own
+`Could not open the Cosmos store; using in-memory` is a real signal but only an
+exception trace, which is a worse thing to go looking for than a line that is
+always there.
 
 ## Model deployments
 

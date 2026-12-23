@@ -1136,6 +1136,46 @@ The fix is not another rule, because the rule was followed. It is knowing that
 in a repository to be true**, and reading it whenever the thing it summarises
 changes - and that a file nobody edits is not a file nobody follows.
 
+### What the reviews found
+
+Both passes went after the same thing - whether the new prose is true - and
+between them they rewrote the one paragraph this change added rather than
+corrected.
+
+The first found that the paragraph about `agent_memory` pointed at the
+`Graph persistence: ...` line as the way to tell whether the store is durable.
+It cannot say that: `_create_store` catches its own failure and returns an
+`InMemoryStore`, after which that line is logged with `durable=True` regardless,
+and when the *checkpointer* is the half that failed `create_persistence`
+returns before reaching it at all. The fix named the store's own
+`logger.exception` instead.
+
+The second found that fix insufficient twice over. **There is a better line**:
+`Agent graph compiled with ...` prints `Persistence.describe()`, which renders
+both class names - `CosmosDBSaver/InMemoryStore` is a store that fell back - as
+an ordinary INFO line on every startup. Sending a reader after an exception
+trace when a line that is always there answers the question outright is worse
+advice, not better. And **the premise was wrong anyway**:
+`AsyncCosmosDBStore.setup()` calls `create_container_if_not_exists` on
+`/prefix`, so a missing container is not what decides anything. With key auth -
+the local emulator - the store creates `agent_memory` and is real. Deployed
+keyless it is refused, because creating a container is a control-plane
+operation and `Cosmos DB Built-in Data Contributor` is a data-plane role. The
+condition is the credential, not the container, and the paragraph had stated a
+conclusion that holds only under a condition it never named. `CLAUDE.md` gave
+the same wrong advice one file over and now gives the same right one.
+
+That is the lesson of this pull request arriving twice: a document can be made
+current and still be wrong, and *checking the prose against the code* is a
+different act from *checking the prose against the calendar*. This change began
+as the second and only became the first under review.
+
+The last finding was arithmetic again, in the same sentence that has now been
+wrong three times: "Twenty-three pull requests have merged" ahead of a list of
+twenty-three plus "(#24, this one)" is right while the pull request is open and
+undercounts by one the instant it lands. It reads "Twenty-four, counting this
+one" now, which is true at the moment it becomes true.
+
 What is left is in the header: an interactive sign-in nobody has done, a demo
 nobody has recorded, and a deployment that bills $0.1666 a day until it is torn
 down. None of it is code.

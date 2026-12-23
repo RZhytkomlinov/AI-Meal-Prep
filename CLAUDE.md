@@ -926,7 +926,12 @@ has not changed.
    back to in-memory on failure. `checkpoints` is partitioned on
    `/partition_key`, unlike the other containers. Terraform does not create its `agent_memory`
    container (partition key `/prefix`), and nothing calls `remember()` yet.
-   Check the `Graph persistence: ...` line at startup.
+   Check the **`Agent graph compiled with ...`** line at startup, which
+   `describe()` renders as `<checkpointer>/<store>` -
+   `CosmosDBSaver/InMemoryStore` is a store that fell back. Not the
+   `Graph persistence: ...` line, which names only the database and is logged
+   with `durable=True` even when the store is in-memory (and not logged at all
+   when the checkpointer is the half that failed).
    ~~The live container does not match the config~~ - **applied 2026-12-21.**
    It had been created with `/user_id` where the config says
    `/partition_key`, which cannot be changed in place, so the apply destroyed
@@ -1218,7 +1223,8 @@ has not changed.
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
 - `origin` is the GitHub repo, **public**, and `main` is pushed and in sync.
-  Twenty-three pull requests have merged: #1 settings injection and the
+  Twenty-four pull requests have merged, counting this one: #1 settings
+  injection and the
   `ExternalServices` composition root, #2 both Terraform layers applied plus
   the eval numbers and Azure OpenAI auth, #3 mypy clean and the notes made
   true, #4 the retrieval scope taken off the model, #5 CI, #6 the Terraform
