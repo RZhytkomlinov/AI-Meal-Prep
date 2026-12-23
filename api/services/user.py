@@ -29,7 +29,9 @@ class UserService:
             return user
 
         username = claims.get("preferred_username") or claims.get("upn") or claims.get("email")
-        new_user = await self.crud.create(
+        # Tolerates a concurrent first request for the same subject; see
+        # ``UserCRUD.create_from_sub``.
+        new_user = await self.crud.create_from_sub(
             {
                 "sub": sub,
                 "username": username,

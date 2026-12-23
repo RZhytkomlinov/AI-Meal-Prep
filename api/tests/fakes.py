@@ -272,10 +272,15 @@ class FakeShieldResponse:
         self.status_code = status_code
 
     def json(self) -> Any:
+        # An Exception payload is raised rather than returned, so a test can
+        # produce the one shape the real client does not protect against: a 200
+        # whose body will not parse.
+        if isinstance(self.payload, Exception):
+            raise self.payload
         return self.payload
 
     def text(self) -> str:
-        return str(self.payload)
+        return "" if isinstance(self.payload, Exception) else str(self.payload)
 
 
 class FakeContentSafetyClient:

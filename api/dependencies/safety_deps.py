@@ -63,18 +63,30 @@ async def screen_user_text(safety: ContentSafety, text: str, *, what: str) -> No
       is visible; failing open costs the guarantee, which is not.
     * Unconfigured -> nothing happens, with no network call.
     """
-    try:
-        moderation, shield = await asyncio.gather(
-            safety.check_text(text), safety.check_prompt(text)
-        )
-    except SafetyUnavailable as exc:
-        logger.warning("Content Safety unavailable while screening %s", what)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Safety screening is unavailable; please try again shortly.",
-        ) from exc
+    # `return_exceptions=True` so that both results are collected before either
+    # is acted on. Without it the first failure propagates straight out of
+    # `gather` and the sibling call is left running with nobody to retrieve its
+    # result - and the common failure is *both* calls failing, because they
+    # share an account, so every refusal during an outage also logged an
+    # asyncio "Task exception was never retrieved" for the one nobody awaited.
+    outcomes = await asyncio.gather(
+        safety.check_text(text), safety.check_prompt(text), return_exceptions=True
+    )
 
-    verdicts: tuple[SafetyVerdict, SafetyVerdict] = (moderation, shield)
+    verdicts: list[SafetyVerdict] = []
+    for outcome in outcomes:
+        if isinstance(outcome, SafetyUnavailable):
+            logger.warning("Content Safety unavailable while screening %s", what)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Safety screening is unavailable; please try again shortly.",
+            ) from outcome
+        if isinstance(outcome, BaseException):
+            # Anything else is this code's bug rather than the service's, and
+            # must not be reported as "safe".
+            raise outcome
+        verdicts.append(outcome)
+
     for verdict in verdicts:
         if verdict.safe:
             continue

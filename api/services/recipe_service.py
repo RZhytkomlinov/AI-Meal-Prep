@@ -143,21 +143,41 @@ class RecipeService:
         return document
 
     async def requeue(self, document: RecipeDocument) -> RecipeDocument:
-        """Retry a failed ingestion without re-uploading the file."""
+        """Retry a failed ingestion without re-uploading the file.
+
+        The send is guarded for the same reason ``accept_upload``'s is, and the
+        consequence of leaving it unguarded was worse here. The status is set to
+        ``pending`` and committed first, so a send that then failed left a row
+        that is *not* terminal with no queue message behind it - and
+        ``/recipes/{id}/retry`` refuses a non-terminal document with a 409. The
+        document was stuck in "Still in progress" for good, with no way back
+        through the API short of deleting it and uploading the file again.
+        Marking it failed returns it to a terminal state, which is the one that
+        can be retried.
+        """
         document.status = IngestionStatus.PENDING.value
         document.attempts = 0
         document.error = None
         await self.crud.session.commit()
 
-        await self.queue.send(
-            IngestionMessage(
-                document_id=document.id,
-                user_id=str(document.user_id),
-                source_blob=document.source_blob,
-                filename=document.filename,
-                visibility=document.visibility,
+        try:
+            await self.queue.send(
+                IngestionMessage(
+                    document_id=document.id,
+                    user_id=str(document.user_id),
+                    source_blob=document.source_blob,
+                    filename=document.filename,
+                    visibility=document.visibility,
+                )
             )
-        )
+        except Exception as exc:
+            logger.exception("Could not requeue %s", document.id)
+            await self.crud.mark_failed(
+                document.id, f"Could not queue for indexing: {type(exc).__name__}"
+            )
+            await self.crud.session.refresh(document)
+            return document
+
         await self.crud.session.refresh(document)
         return document
 

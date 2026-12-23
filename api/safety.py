@@ -400,7 +400,17 @@ class ContentSafety:
             )
             raise SafetyUnavailable(f"Content Safety answered {response.status_code}")
 
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError as exc:
+            # A 200 whose body is not JSON - an HTML error page from a gateway
+            # or captive portal is the usual shape. `AzureError` does not cover
+            # it, so without this the `JSONDecodeError` escapes `check_prompt`
+            # untouched: a request would answer 500 instead of the documented
+            # 503, and retrieval - which fails open by catching
+            # `SafetyUnavailable` - would fail the whole agent run instead.
+            logger.warning("Prompt Shields returned a body that is not JSON")
+            raise SafetyUnavailable("Content Safety returned an unreadable body") from exc
         return body if isinstance(body, dict) else {}
 
 

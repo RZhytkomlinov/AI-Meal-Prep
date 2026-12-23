@@ -472,6 +472,17 @@ answer is $0, and it stays $0 at any volume a reviewer will generate.
   The evidence is the repository, a green deploy run in the public Actions
   history, and the video - recorded while the stack is up, before teardown.
 
+## After the phases
+
+Nothing below changes a phase, but it is worth recording where the work has gone
+since they closed. #24 made the three documents true again. #25 read the routers
+and services three times over and fixed eleven defects, four of which the
+deployed UI would have hit in its first ten minutes - including a `PUT
+/users/me/allergies` that answered 500 whenever the new list shared a label with
+the old one, which is the project's central safety feature failing on its most
+ordinary edit. `docs/progress.md` has the three passes and what each was looking
+for.
+
 ## Open decision
 
 The project is named "B2B SaaS" but the domain is consumer meal planning. The

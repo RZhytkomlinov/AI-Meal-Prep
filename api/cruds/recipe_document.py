@@ -104,10 +104,24 @@ class RecipeDocumentCRUD(CRUDBase[RecipeDocument]):
         chunk_count: int,
         recipe_count: int,
         title: str | None,
-        ocr_pages: int = 0,
-        ocr_confidence: float | None = None,
-        ocr_cache_blob: str | None = None,
+        ocr_pages: int,
+        ocr_confidence: float | None,
+        ocr_cache_blob: str | None,
     ) -> None:
+        """Mark a document indexed, OCR facts included.
+
+        The three OCR arguments are **required**, and used to default to
+        ``0``/``None``/``None``. They are written unconditionally, so a caller
+        that omitted them did not leave the columns alone - it overwrote
+        whatever ``record_ocr`` had already written, including
+        ``ocr_cache_blob``. That column is the only record of where the
+        transcription lives: the cache is keyed on the file's content hash,
+        which cannot be recomputed once the bytes are gone, so erasing it
+        strands the recipe's full text in blob storage with nothing left to
+        connect it to a deletion request - the exact failure ``record_ocr``
+        exists to prevent. The one caller passes all three; required arguments
+        are what stop the next one from not passing them.
+        """
         await self.session.execute(
             update(RecipeDocument)
             .where(RecipeDocument.id == document_id)
