@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from cruds.user import UserCRUD
@@ -258,7 +259,7 @@ async def test_clearing_the_allergy_list_removes_every_row(user_crud, user_servi
     assert user.allergy_labels == []
 
 
-async def test_the_race_recovery_keeps_the_session_s_other_work(user_crud, user_service):
+async def test_the_race_recovery_keeps_the_session_s_other_work(user_crud, user_service, session):
     """The savepoint, asserted rather than described.
 
     ``create_from_sub`` used to recover with ``session.rollback()``, which
@@ -276,4 +277,14 @@ async def test_the_race_recovery_keeps_the_session_s_other_work(user_crud, user_
     recovered = await user_crud.create_from_sub({"sub": "savepoint", "username": "s@example.com"})
 
     assert recovered.id == first.id
-    assert first.display_name == "edited but not committed"
+
+    # Asserted against the row, not the attribute. The hazard is a database
+    # fact - the UPDATE being undone - and an object still in the identity map
+    # holds the edited value either way. `begin_nested()` flushes pending state
+    # *before* emitting the SAVEPOINT, which is what keeps it; a version that
+    # flushed inside would leave the attribute looking right and never write it.
+    await session.commit()
+    session.expire_all()
+    stored = (await session.execute(select(User).where(User.sub == "savepoint"))).scalars().one()
+
+    assert stored.display_name == "edited but not committed"

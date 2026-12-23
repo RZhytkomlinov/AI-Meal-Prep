@@ -408,25 +408,33 @@ def test_mark_indexed_cannot_be_called_without_the_ocr_record():
         assert parameters[name].default is inspect.Parameter.empty, name
 
 
-async def test_indexing_keeps_the_transcription_pointer(service, user, session):
-    """What the required arguments protect: the path survives into the row the
-    delete path reads."""
+async def test_indexing_writes_the_ocr_columns_rather_than_leaving_them(service, user, session):
+    """Why the arguments have to be required: ``mark_indexed`` *overwrites*.
+
+    Passing back what ``record_ocr`` wrote would prove nothing - the assertion
+    would hold whether the method wrote the column, ignored its arguments or
+    never touched the row. So this passes a **different** pointer and asserts
+    the argument wins. That is the behaviour that makes an omitted argument
+    destructive, and the reason the defaults are gone: a caller leaving them out
+    does not leave the columns alone, it erases them.
+    """
     crud = RecipeDocumentCRUD(session)
     document = await service.accept_upload(
         user=user, filename="scanned.md", content=RECIPE, content_type=None
     )
-    await crud.record_ocr(document.id, pages=1, confidence=0.99, cache_blob="ocr-cache/abc.json")
+    await crud.record_ocr(document.id, pages=1, confidence=0.99, cache_blob="ocr-cache/first.json")
 
     await crud.mark_indexed(
         document.id,
         chunk_count=3,
         recipe_count=1,
         title="Carbonara",
-        ocr_pages=1,
-        ocr_confidence=0.99,
-        ocr_cache_blob="ocr-cache/abc.json",
+        ocr_pages=2,
+        ocr_confidence=0.5,
+        ocr_cache_blob="ocr-cache/second.json",
     )
     await session.refresh(document)
 
-    assert document.ocr_cache_blob == "ocr-cache/abc.json"
+    assert document.ocr_cache_blob == "ocr-cache/second.json"
+    assert document.ocr_pages == 2
     assert document.status == IngestionStatus.INDEXED.value

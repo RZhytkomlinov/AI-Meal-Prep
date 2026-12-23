@@ -293,7 +293,15 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   and leaves the rest alone - which also stops a replacement resetting a
   retained row's `severity` to the column default. That field is accepted and
   validated by `AllergyIn` and was then dropped by the router, so an allergy
-  marked `anaphylaxis` came back `avoid`; it is passed through now. And the
+  marked `anaphylaxis` came back `avoid`; it is passed through now. **Be
+  precise about what that buys, though**: `app.js` sends
+  `severity: "avoid"` for every row, with no control offered, and **nothing
+  reads `Allergy.severity`** - not the guard, not `rags/filters.py`, not the
+  planner prompt. So a severity set through the API is still flattened by the
+  next save from the UI, and no plan behaves differently either way. The
+  pass-through makes the API stop discarding a field it validates; it does not
+  yet make severity mean anything, and a UI control plus a reader are what
+  would. And the
   list is capped at `MAX_ALLERGIES` (50), because every label is copied into
   each search's OData filter and into the planner's prompt, so an unbounded
   list is a request that breaks the requests after it.

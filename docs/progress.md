@@ -1328,4 +1328,34 @@ and reports "Saved: no allergies recorded." With the rewrite, an empty list runs
 entirely through the removal loop - the symmetric half of the overlap bug, and
 the same two lines of test prove it.
 
+### And what the second review found
+
+No bug in the code this time. One overstated note and two tests that did not
+prove what they claimed - which is worth recording, because all six findings
+across two reviews were of that kind, and the three passes before them had
+already taken the defects out.
+
+**The severity note promised more than users get.** Pass-through is real at the
+API, but `app.js` sends `severity: "avoid"` for every row with no control
+offered, and nothing reads `Allergy.severity` at all - not the guard, not
+`rags/filters.py`, not the planner prompt. So a severity set through the API is
+still flattened by the next save from the UI, and no plan behaves differently
+either way. Not a regression, since the old reinsert reset it to the same
+default; the fix is to say so, which `CLAUDE.md` now does. What the change
+actually buys is that the API stops discarding a field it validates.
+
+**The transcription-pointer test could not fail.** It passed `mark_indexed` the
+same `ocr_cache_blob` that `record_ocr` had written, so it held whether the
+method wrote the column, ignored its arguments or never touched the row. It
+passes a *different* pointer now and asserts the argument wins - which is the
+behaviour that makes an omitted argument destructive, and therefore the reason
+the defaults had to go.
+
+**And the savepoint test asserted an attribute rather than a row.** The hazard
+was a database fact, and an object still in the identity map holds the edited
+value either way. It commits, expires and re-selects now. The fix itself is
+sound: `begin_nested()` flushes pending state *before* emitting the SAVEPOINT,
+so the request's other work survives - confirmed by probing it rather than by
+reading the documentation.
+
 Eighteen tests added, 660 passing, ruff and mypy clean.
