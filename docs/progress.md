@@ -21,7 +21,7 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 657 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Suite | 660 passing; `ruff check`, `ruff format --check` and `mypy` clean |
 | Branch | `main`, 25 pull requests merged |
 | CI | lint, types, tests **and the agent eval** on every push and pull request |
 | Azure | all three Terraform layers applied; `/health/ready` answers 200 with all five dependencies green **against real data-plane calls** |
@@ -1297,4 +1297,35 @@ repository keeps arriving at from other directions: the green check says the
 code does what the last person assumed, and the way past that is to probe the
 thing.
 
-Fifteen tests added, 657 passing, ruff and mypy clean.
+### What the review found, after three passes of my own
+
+Three findings, and the useful thing about them is that none was a bug in the
+code: all three were about what the new tests do not reach.
+
+**Nothing performed a successful `PUT /users/me/allergies`.** The three test
+references to that path were an unauthenticated rejection, a rate-limit
+attachment, and the 422 added here for an over-long list. Every success-path
+test written in pass 1 - the overlap case, the retained severity, the severity
+change - calls `UserCRUD.set_allergies` directly. So the defect this change
+exists to fix is "the endpoint answers 500", and nothing asserted that it
+answers 200: a later break in the route rather than the CRUD would pass the
+whole suite, and the *accepting* side of the new cap was never exercised at all.
+There is now a test that drives the route - including the exact edit that used
+to fail, and a list of exactly `MAX_ALLERGIES`.
+
+**The race recovery rolled back the whole session.** `create_from_sub` used
+`session.rollback()`, which discards the request-scoped session every other CRUD
+in the request shares. Safe as called - `get_or_create_user_from_sso` runs before
+any other write - but the docstring explained the race and said nothing about
+the scope, so a later caller provisioning a user after uncommitted work would
+have lost it on the one branch that only fires under a race, been handed a user
+anyway, and seen nothing wrong. The insert sits in a **savepoint** now, which
+required not going through `CRUDBase.create` at all, since its `commit` cannot
+be undone selectively. A test holds an uncommitted edit across the recovery.
+
+**Clearing the list to empty was untested**, though the UI offers exactly that
+and reports "Saved: no allergies recorded." With the rewrite, an empty list runs
+entirely through the removal loop - the symmetric half of the overlap bug, and
+the same two lines of test prove it.
+
+Eighteen tests added, 660 passing, ruff and mypy clean.

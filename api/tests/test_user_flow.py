@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
+from cruds.user import UserCRUD
 from dependencies.auth_deps import get_current_user, get_token_claims
 from dependencies.crud_deps import get_user_crud
 from main import create_app
@@ -196,3 +197,83 @@ def test_the_allergy_list_has_a_ceiling(settings):
         refused = client.put("/users/me/allergies", json=too_many)
 
     assert refused.status_code == 422, refused.text
+
+
+async def test_saving_allergies_through_the_route_returns_them(settings, session, user_service):
+    """The endpoint itself, on the success path.
+
+    Every other test here calls ``UserCRUD.set_allergies`` directly, and the
+    only HTTP assertion about this route was that an over-long list is refused.
+    The defect this route carried was "it answers 500", so a test that it
+    answers 200 - through the router's handoff, the CRUD and
+    ``response_model=UserOut`` - is the one that would have caught it. A later
+    change that breaks the route rather than the CRUD passes everything else.
+    """
+    user = await user_service.get_or_create_user_from_sso({"sub": "via-http"})
+    crud = UserCRUD(session)
+
+    app = create_app(settings)
+    app.dependency_overrides[get_token_claims] = lambda: {"oid": "object-id", "sub": "via-http"}
+    app.dependency_overrides[get_current_user] = lambda: user
+    app.dependency_overrides[get_user_crud] = lambda: crud
+
+    with TestClient(app) as client:
+        created = client.put(
+            "/users/me/allergies",
+            json=[{"label": "Milk"}, {"label": "peanut", "severity": "anaphylaxis"}],
+        )
+        # The edit that used to 500: one label stays, one is added.
+        amended = client.put(
+            "/users/me/allergies",
+            json=[{"label": "milk"}, {"label": "egg"}],
+        )
+        # The accepting side of the cap, which only its refusal was testing.
+        at_the_cap = client.put(
+            "/users/me/allergies",
+            json=[{"label": f"allergen-{n}"} for n in range(MAX_ALLERGIES)],
+        )
+
+    assert created.status_code == 200, created.text
+    assert sorted(a["label"] for a in created.json()["allergies"]) == ["milk", "peanut"]
+    assert {a["label"]: a["severity"] for a in created.json()["allergies"]}["peanut"] == (
+        "anaphylaxis"
+    )
+
+    assert amended.status_code == 200, amended.text
+    assert sorted(a["label"] for a in amended.json()["allergies"]) == ["egg", "milk"]
+
+    assert at_the_cap.status_code == 200, at_the_cap.text
+    assert len(at_the_cap.json()["allergies"]) == MAX_ALLERGIES
+
+
+async def test_clearing_the_allergy_list_removes_every_row(user_crud, user_service):
+    """The symmetric half of the overlap case, and a path the UI offers: it
+    reports "Saved: no allergies recorded." when the box is emptied. With the
+    rewrite the empty list runs entirely through the removal loop."""
+    user = await user_service.get_or_create_user_from_sso({"sub": "clearer"})
+    await user_crud.set_allergies(user, _allergies("milk", "egg"))
+
+    user = await user_crud.set_allergies(user, [])
+
+    assert user.allergy_labels == []
+
+
+async def test_the_race_recovery_keeps_the_session_s_other_work(user_crud, user_service):
+    """The savepoint, asserted rather than described.
+
+    ``create_from_sub`` used to recover with ``session.rollback()``, which
+    discards the whole request-scoped session that every other CRUD in the
+    request shares - so uncommitted work alongside it was lost on the one
+    branch that only fires under a race, and the caller was still handed a user
+    and saw nothing wrong.
+    """
+    first = await user_service.get_or_create_user_from_sso({"sub": "savepoint"})
+
+    # Uncommitted work in the same session, of the kind another CRUD would have
+    # pending when the race is lost.
+    first.display_name = "edited but not committed"
+
+    recovered = await user_crud.create_from_sub({"sub": "savepoint", "username": "s@example.com"})
+
+    assert recovered.id == first.id
+    assert first.display_name == "edited but not committed"

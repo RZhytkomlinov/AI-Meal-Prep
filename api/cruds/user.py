@@ -49,11 +49,22 @@ class UserCRUD(CRUDBase[User]):
         ``None`` and both insert. One of them used to get an ``IntegrityError``
         and the caller a 500, on the one flow that only ever happens once per
         person and is therefore the least likely to have been exercised.
+
+        The insert goes in a **savepoint** rather than through ``create``,
+        whose ``commit`` cannot be undone selectively. The first version
+        recovered with ``session.rollback()``, which discards the whole
+        request-scoped session - every other CRUD in the request shares it - so
+        a caller that provisioned a user after any uncommitted work would have
+        lost that work on the one branch that only fires under a race, and
+        still been handed a user, so nothing would have surfaced. A savepoint
+        undoes the failed statement and leaves the rest of the transaction
+        where it was.
         """
         try:
-            return await self.create(values)
+            async with self.session.begin_nested():
+                user = User(**values)
+                self.session.add(user)
         except IntegrityError:
-            await self.session.rollback()
             # Only a conflict on `sub` is recoverable, and only by finding the
             # row the winner wrote. Anything else - including a call with no
             # `sub` at all - has to carry its own error out, or a genuine
@@ -63,6 +74,10 @@ class UserCRUD(CRUDBase[User]):
             if existing is None:
                 raise
             return existing
+
+        await self.session.commit()
+        await self.session.refresh(user)
+        return user
 
     async def get_by_username(self, username: str) -> User | None:
         if not username:
