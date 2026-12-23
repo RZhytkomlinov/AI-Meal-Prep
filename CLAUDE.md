@@ -880,8 +880,10 @@ notes above carry what F0's two-page cap means for the code.
 
 **`docs/progress.md` is the file to read first in a cold session.** It carries
 where the work has got to, pull request by pull request, with dates - including
-the seven planned on 2026-12-22 that take this from "deployed but unusable" to
-"deployed, demonstrable and on a resume".
+the seven planned on 2026-12-22 that took this from "deployed but unusable" to
+"deployed, demonstrable and on a resume". All seven are merged. What is left
+is not code: nobody has completed an interactive sign-in against the deployed
+UI, the demo is unrecorded, and ACR bills until the stack is torn down.
 
 ### The one thing to know first
 
@@ -924,7 +926,12 @@ has not changed.
    back to in-memory on failure. `checkpoints` is partitioned on
    `/partition_key`, unlike the other containers. Terraform does not create its `agent_memory`
    container (partition key `/prefix`), and nothing calls `remember()` yet.
-   Check the `Graph persistence: ...` line at startup.
+   Check the **`Agent graph compiled with ...`** line at startup, which
+   `describe()` renders as `<checkpointer>/<store>` -
+   `CosmosDBSaver/InMemoryStore` is a store that fell back. Not the
+   `Graph persistence: ...` line, which names only the database and is logged
+   with `durable=True` even when the store is in-memory (and not logged at all
+   when the checkpointer is the half that failed).
    ~~The live container does not match the config~~ - **applied 2026-12-21.**
    It had been created with `/user_id` where the config says
    `/partition_key`, which cannot be changed in place, so the apply destroyed
@@ -1216,7 +1223,8 @@ has not changed.
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
 - `origin` is the GitHub repo, **public**, and `main` is pushed and in sync.
-  Sixteen pull requests have merged: #1 settings injection and the
+  Twenty-four pull requests have merged, counting this one: #1 settings
+  injection and the
   `ExternalServices` composition root, #2 both Terraform layers applied plus
   the eval numbers and Azure OpenAI auth, #3 mypy clean and the notes made
   true, #4 the retrieval scope taken off the model, #5 CI, #6 the Terraform
@@ -1228,11 +1236,11 @@ has not changed.
   pointed at the auth endpoint that exists, #17 photos and scanned PDFs read
   with Document Intelligence, #18 per-user rate limits, #19 Content Safety on
   user input and retrieved recipes, #20 a UI that actually uses the API, #21
-  the deployment stood up and a readiness check that can fail. (#22, this one,
-  versions the prompts and adds the offline agent eval.)
-  `docs/progress.md` lists the five that follow it. Branch from a freshly
-  fetched `origin/main`; merges are squashes, so see the convention above
-  before stacking anything.
+  the deployment stood up and a readiness check that can fail, #22 versioned
+  prompts and the offline agent eval, #23 the README rewritten and ten
+  decisions recorded. (#24, this one, makes the notes true again.)
+  Branch from a freshly fetched `origin/main`; merges are squashes, so see the
+  convention above before stacking anything.
   Because the repository is public, nothing private belongs in it: the
   job-application notes live in `.claude/rules/personal/`, which is
   gitignored and absent from `origin/main` - keep it that way.

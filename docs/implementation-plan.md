@@ -1,12 +1,16 @@
 # Implementation plan
 
-Six phases from "imports crash" to "deployed, evaluated and on a resume".
+Seven phases from "imports crash" to "deployed, evaluated and on a resume" -
+numbered 0 to 6, of which 0 to 5 are the engineering work. "All six phases are
+complete", which the README and `CLAUDE.md` both say, means those six; Phase 6
+is the write-up and is counted separately, which is why it can be open while
+they are closed.
 Phases 0 to 2, 4 and 5 are complete - all three Terraform layers are applied,
 the deployment has been stood up by its own pipeline and then *used*, CI runs,
 the logs are structured, requests are rate-limited per user, and a photo of a
 recipe is read by the deployed worker and retrievable with its allergens.
 **Phase 3 closed on 2026-12-22** with versioned prompts and the offline agent
-eval, so all six phases are complete. The reasoning that outgrew these bullets
+eval, so all six engineering phases are complete. The reasoning that outgrew these bullets
 now lives in `docs/adr/` - ten records, two of which supersede decisions taken
 here (tracing, and how the agent eval works). They interleaved rather than running in
 order. Each bullet below says where it stands; `CLAUDE.md`
@@ -452,10 +456,15 @@ answer is $0, and it stays $0 at any volume a reviewer will generate.
   untrusted text from an upload heading for the model, so a photo is the same
   indirect-injection surface as an uploaded `.txt` - no better, no worse.
 
-## Phase 6 - Resume polish (~3-4 days)
+## Phase 6 - Resume polish (mostly done 2026-12-23; the recording is left)
 
 - README with an architecture diagram, a demo GIF, evaluation results and cost
-  per plan; ADRs for each real decision; a short demo video.
+  per plan; ADRs for each real decision; a short demo video. **The README and
+  the ADRs landed in #23** - ten records, two of which supersede decisions
+  taken in this document. The evaluation numbers are in `api/evals/results.md`
+  and quoted in the README. What is left is the recording, and the interactive
+  sign-in it would open with: both need a person at a browser, which is why
+  this phase cannot close itself.
 - **No permanently live URL**, deliberately, reversing what this line used to
   say. On the cheapest building blocks a cold start through a scale-to-zero
   Container App in front of an auto-pausing serverless database demos worse
