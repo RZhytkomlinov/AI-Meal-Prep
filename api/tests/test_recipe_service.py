@@ -8,6 +8,8 @@ visible record rather than a file that silently never gets indexed.
 
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 from config.llm import ModelFactory
@@ -364,3 +366,75 @@ def test_every_status_is_either_in_flight_or_terminal():
     while a worker holds it."""
     for status in IngestionStatus:
         assert RecipeDocument(status=status.value).is_terminal in (True, False)
+
+
+async def test_a_requeue_whose_send_fails_can_still_be_retried(service, user, queue, session):
+    """A failed send used to strand the document in ``pending``, permanently.
+
+    ``requeue`` commits ``pending`` before sending, so a send that then raised
+    left a row that is not terminal with no queue message behind it - and
+    ``/recipes/{id}/retry`` answers 409 for anything non-terminal. The document
+    read "Still in progress" for ever, and no sequence of API calls could get it
+    back; the file had to be deleted and uploaded again.
+    """
+    document = await service.accept_upload(
+        user=user, filename="carbonara.md", content=RECIPE, content_type=None
+    )
+    await RecipeDocumentCRUD(session).mark_failed(document.id, "transient")
+    await session.refresh(document)
+
+    queue.fail_on_send = True
+    requeued = await service.requeue(document)
+
+    # Terminal, so the route's `is_terminal` guard lets the user try again.
+    assert requeued.status == IngestionStatus.FAILED.value
+    assert requeued.is_terminal
+    assert "queue" in (requeued.error or "").lower()
+
+
+def test_mark_indexed_cannot_be_called_without_the_ocr_record():
+    """The three OCR arguments used to default to 0/None/None.
+
+    They are written unconditionally, so a caller that omitted them did not
+    leave the columns alone - it overwrote what ``record_ocr`` had already put
+    there, ``ocr_cache_blob`` included. That column is the only record of where
+    the transcription lives, because the cache key is the file's content hash
+    and the bytes are gone by deletion time. Required arguments are what stop
+    the next caller from erasing it.
+    """
+    parameters = inspect.signature(RecipeDocumentCRUD.mark_indexed).parameters
+
+    for name in ("ocr_pages", "ocr_confidence", "ocr_cache_blob"):
+        assert parameters[name].default is inspect.Parameter.empty, name
+
+
+async def test_indexing_writes_the_ocr_columns_rather_than_leaving_them(service, user, session):
+    """Why the arguments have to be required: ``mark_indexed`` *overwrites*.
+
+    Passing back what ``record_ocr`` wrote would prove nothing - the assertion
+    would hold whether the method wrote the column, ignored its arguments or
+    never touched the row. So this passes a **different** pointer and asserts
+    the argument wins. That is the behaviour that makes an omitted argument
+    destructive, and the reason the defaults are gone: a caller leaving them out
+    does not leave the columns alone, it erases them.
+    """
+    crud = RecipeDocumentCRUD(session)
+    document = await service.accept_upload(
+        user=user, filename="scanned.md", content=RECIPE, content_type=None
+    )
+    await crud.record_ocr(document.id, pages=1, confidence=0.99, cache_blob="ocr-cache/first.json")
+
+    await crud.mark_indexed(
+        document.id,
+        chunk_count=3,
+        recipe_count=1,
+        title="Carbonara",
+        ocr_pages=2,
+        ocr_confidence=0.5,
+        ocr_cache_blob="ocr-cache/second.json",
+    )
+    await session.refresh(document)
+
+    assert document.ocr_cache_blob == "ocr-cache/second.json"
+    assert document.ocr_pages == 2
+    assert document.status == IngestionStatus.INDEXED.value

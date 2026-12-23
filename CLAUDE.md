@@ -279,6 +279,48 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
 - **Hard constraints come from the database.** Allergies are loaded from SQL,
   never from a request body, and are enforced by deterministic code rather
   than by a prompt.
+- **Replacing a user's allergies is a difference, not a replacement, and the
+  obvious spelling of it 500s.** `uq_allergy_user_id_label` is on
+  `(user_id, label)`, and assigning a fresh list to `user.allergies` makes
+  SQLAlchemy delete the orphans and insert the new rows - but its unit of work
+  flushes **inserts before deletes**, so a label in both the old list and the
+  new one is inserted while its own row is still there. `PUT
+  /users/me/allergies` therefore answered 500 for the most ordinary edit there
+  is: adding one allergy to a list that already has one. The suite missed it
+  for three weeks because `test_set_allergies_replaces_rather_than_appends`
+  swaps `[peanut, soy]` for `[dairy]`, and disjoint sets are the one case that
+  cannot collide. `set_allergies` now removes what is going, adds what is new
+  and leaves the rest alone - which also stops a replacement resetting a
+  retained row's `severity` to the column default. That field is accepted and
+  validated by `AllergyIn` and was then dropped by the router, so an allergy
+  marked `anaphylaxis` came back `avoid`; it is passed through now. **Be
+  precise about what that buys, though**: `app.js` sends
+  `severity: "avoid"` for every row, with no control offered, and **nothing
+  reads `Allergy.severity`** - not the guard, not `rags/filters.py`, not the
+  planner prompt. So a severity set through the API is still flattened by the
+  next save from the UI, and no plan behaves differently either way. The
+  pass-through makes the API stop discarding a field it validates; it does not
+  yet make severity mean anything, and a UI control plus a reader are what
+  would. And the
+  list is capped at `MAX_ALLERGIES` (50), because every label is copied into
+  each search's OData filter and into the planner's prompt, so an unbounded
+  list is a request that breaks the requests after it.
+- **A document that is not terminal cannot be retried, so nothing may leave one
+  stuck.** `/recipes/{id}/retry` refuses a non-terminal document with a 409,
+  which is right - every non-terminal status already has a queue message behind
+  it. But `requeue` committed `pending` *before* sending, so a send that then
+  failed left a row that is not terminal with no message behind it, and the
+  document read "Still in progress" for ever with no way back through the API.
+  The send is guarded now and marks the row failed, which is terminal and
+  therefore retryable - the same shape `accept_upload` already had.
+- **`mark_indexed` takes the OCR facts as required arguments.** They used to
+  default to `0`/`None`/`None` and are written unconditionally, so a caller
+  that omitted them did not leave the columns alone - it erased what
+  `record_ocr` had written, `ocr_cache_blob` included. That column is the only
+  record of where the transcription lives, because the cache is keyed on the
+  file's content hash and the bytes are gone by the time anyone deletes the
+  document. Required arguments are what stop the next caller from stranding a
+  recipe's full text in blob storage.
 - **`config/` is wiring; `observability/` is runtime.** Settings, the engine
   and the Azure clients are read once and handed to something. Logging,
   telemetry and request metadata hold a per-request value, decide the shape of
@@ -373,6 +415,20 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   retrieval - but the quickstart's table marks both required and nothing says
   either may be left out, so the body is the shape Microsoft shows working until
   a real call says otherwise.
+- **A 200 from Content Safety is not necessarily JSON.** `_shield` parses the
+  body by hand, and `response.json()` raising `JSONDecodeError` - a
+  `ValueError`, so neither an `AzureError` nor a `TimeoutError` - escaped
+  `check_prompt` untouched. In a request that is a 500 rather than the
+  documented 503; at retrieval, which fails open by catching
+  `SafetyUnavailable`, it failed the whole agent run instead of dropping one
+  recipe. A captive portal or a front-door incident answering 200 with HTML is
+  the ordinary way to see it, so the parse is guarded and raises
+  `SafetyUnavailable` like every other unreachable-service path. Relatedly,
+  `screen_user_text` gathers its two checks with `return_exceptions=True`: both
+  share an account, so the common failure is both at once, and without it the
+  first exception propagated while the sibling was left running with nobody to
+  retrieve its result - an asyncio "Task exception was never retrieved" beside
+  every refusal, during the incident when the logs matter most.
 - **Each safety surface fails differently, on purpose.** In a request a service
   failure is a **503**: failing open would mean an attacker who can exhaust
   F0's 5,000 records a month can also switch the screen off, and that is cheap
@@ -811,6 +867,21 @@ Local stack (API + MCP servers + SQL Server + Azurite) from the repo root:
   test; keep it passing. The servers must stay `stateless_http=True`, or a
   tool call can observe the first request's context in a session and get the
   wrong user.
+- **A contract in a docstring is not a contract.** Three request schemas
+  described rules that nothing enforced, and each had a consequence.
+  `ResumeRequest` has always said "exactly one of `decision` or
+  `clarification`": neither was refused by `resume_value`, both was refused
+  nowhere, and the two paths disagreed about which wins - `resume_value`
+  returns the decision while the route charges the expensive allowance and
+  screens the text whenever a clarification is present, so a request carrying
+  both was charged for a regeneration it did not perform, and a user at their
+  limit was refused a plain grocery decision, which is the stranded checkpoint
+  that route is built to avoid. `GroceryDecision.edited_list` said "required
+  when action is 'edit'" and was not, so `{"action": "edit"}` with no list
+  answered `status: complete` with the original list and said nothing. And
+  `RunRequest.stream` was documented as the way to opt out of streaming and was
+  read by nothing at all - the endpoint decides. Two `model_validator`s and a
+  deleted field; `test_graph_schemas.py` holds all three.
 - **Plans are typed.** `agent/graph_schemas.py` is the contract. Ingredient
   extraction, allergen checking and grocery aggregation are data operations
   on it, not string handling.
@@ -887,7 +958,7 @@ UI, the demo is unrecorded, and ACR bills until the stack is torn down.
 
 ### The one thing to know first
 
-**The suite runs: 642 passed, `ruff check` and `ruff format` clean.** Up
+**The suite runs: 660 passed, `ruff check` and `ruff format` clean.** Up
 to this point none of the code had ever been executed - all three phases were
 written and checked statically only - so the first real run was the
 highest-priority task. It found five things:
@@ -1223,7 +1294,7 @@ has not changed.
   project, which a classic `kind: OpenAI` account cannot host. Safe to
   delete.
 - `origin` is the GitHub repo, **public**, and `main` is pushed and in sync.
-  Twenty-four pull requests have merged, counting this one: #1 settings
+  Twenty-five pull requests have merged, counting this one: #1 settings
   injection and the
   `ExternalServices` composition root, #2 both Terraform layers applied plus
   the eval numbers and Azure OpenAI auth, #3 mypy clean and the notes made
@@ -1238,7 +1309,9 @@ has not changed.
   user input and retrieved recipes, #20 a UI that actually uses the API, #21
   the deployment stood up and a readiness check that can fail, #22 versioned
   prompts and the offline agent eval, #23 the README rewritten and ten
-  decisions recorded. (#24, this one, makes the notes true again.)
+  decisions recorded, #24 the notes made true again. (#25, this one, is three
+  read-throughs of the routers and services and the eleven defects they
+  found.)
   Branch from a freshly fetched `origin/main`; merges are squashes, so see the
   convention above before stacking anything.
   Because the repository is public, nothing private belongs in it: the

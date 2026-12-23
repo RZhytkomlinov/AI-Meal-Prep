@@ -21,8 +21,8 @@ stale note is worse than none, because the next session trusts it.
 
 | | |
 |---|---|
-| Suite | 642 passing; `ruff check`, `ruff format --check` and `mypy` clean |
-| Branch | `main`, 23 pull requests merged |
+| Suite | 660 passing; `ruff check`, `ruff format --check` and `mypy` clean |
+| Branch | `main`, 25 pull requests merged |
 | CI | lint, types, tests **and the agent eval** on every push and pull request |
 | Azure | all three Terraform layers applied; `/health/ready` answers 200 with all five dependencies green **against real data-plane calls** |
 | API | `https://ca-api-dev.bluepond-278ff6a7.westeurope.azurecontainerapps.io` |
@@ -1181,3 +1181,181 @@ nobody has recorded, and a deployment that bills $0.1666 a day until it is torn
 down. None of it is code.
 
 642 passing, ruff and mypy clean.
+
+---
+
+## PR 25 - three read-throughs of the routers and services
+
+**What it does.** No new feature. The request was three full passes over the
+HTTP and service layers, router by router and service by service, fixing what
+each pass found before starting the next. Eleven defects, of which four would
+have shown up in the first ten minutes of using the deployed UI.
+
+Each pass deliberately took a different angle, because a second read with the
+same question in mind finds nothing.
+
+### Pass 1: what the code does
+
+**`PUT /users/me/allergies` answered 500 for the most ordinary edit there is.**
+`uq_allergy_user_id_label` is on `(user_id, label)`, and `set_allergies`
+assigned a freshly built list to `user.allergies`, which makes SQLAlchemy delete
+the orphans and insert the new rows. Its unit of work flushes **inserts before
+deletes**, so a label present in both lists was inserted while its own row still
+existed. Going from `[milk]` to `[milk, egg]` - adding one allergy - hit the
+constraint and 500'd.
+
+This is the single worst thing in the three passes, for three reasons. It is
+the project's central safety feature. It is the second thing the UI does. And
+the suite had a test called `test_set_allergies_replaces_rather_than_appends`
+that swapped `[peanut, soy]` for `[dairy]` - disjoint sets, the one case that
+cannot collide. The test existed, passed, and described the behaviour it failed
+to exercise. It was confirmed by running it, not by reading it.
+
+Three more in the same layer. **`severity` was accepted, validated against
+`^(avoid|intolerant|anaphylaxis)$`, and then dropped**: the router passed
+`[a.label for a in allergies]` and the CRUD built every row at the column
+default, so an allergy marked `anaphylaxis` came back `avoid`. **A failed
+requeue stranded a document for ever**: `requeue` committed `pending` before
+sending, and `/recipes/{id}/retry` refuses anything non-terminal with a 409, so
+a transient queue failure left a row reading "Still in progress" that no
+sequence of API calls could recover - the file had to be deleted and uploaded
+again. And **the allergy list had no ceiling**, while every label is copied into
+each search's OData filter and into the planner's prompt.
+
+The fifth was a race: `sub` is unique, so two first-ever requests carrying the
+same token both saw `get_by_sub` return `None` and both inserted, and one got an
+`IntegrityError` and the caller a 500. The UI's calls are sequential, so it
+needs two tabs or a double-clicked sign-in - but it is the one flow that happens
+exactly once per person, on the path nobody has walked yet.
+
+Worth recording: the fix for that race shipped with a hole of its own, and its
+own test found it. `create_from_sub` rescued the loser by re-reading
+`values["sub"]`, which raises `KeyError` when there is no `sub` - so a genuine
+constraint failure on another column was reported as a `KeyError` instead of
+the `IntegrityError` that caused it. The test written to assert that unrelated
+conflicts still propagate is what caught it, on its first run.
+
+### Pass 2: what happens when a dependency misbehaves
+
+**`mark_indexed` could silently erase the OCR cache pointer.** Its three OCR
+arguments defaulted to `0`/`None`/`None` and are written unconditionally, so a
+caller that omitted them did not leave the columns alone - it overwrote what
+`record_ocr` had already written. `ocr_cache_blob` is the only record of where
+the transcription lives, because the cache is keyed on the file's content hash
+and the bytes are gone by deletion time. The one caller passes all three, so
+this was a trap rather than a live bug; the arguments are required now, which
+is what stops the next caller from stranding a recipe's full text in blob
+storage.
+
+**A 200 from Content Safety is not necessarily JSON.** `_shield` parses the
+body by hand and `response.json()` was unguarded. `JSONDecodeError` is a
+`ValueError` - neither an `AzureError` nor a `TimeoutError` - so it escaped
+`check_prompt` untouched: a request would answer 500 rather than the documented
+503, and retrieval, which fails open by catching `SafetyUnavailable`, would have
+failed the whole agent run instead of dropping one recipe. A captive portal or a
+front-door incident answering 200 with HTML is the ordinary way to see it.
+
+**And every refusal during an outage logged a spurious error.**
+`screen_user_text` gathered its two checks without `return_exceptions`, so the
+first failure propagated while the sibling was left running with nobody to
+retrieve its result. Both checks share one account, so the common failure is
+both at once - meaning an asyncio "Task exception was never retrieved" beside
+every 503, in the incident where the logs matter most.
+
+### Pass 3: what each layer promises its caller
+
+The theme found itself: three request schemas documented rules that nothing
+enforced.
+
+`ResumeRequest` has said "exactly one of `decision` or `clarification`" since it
+was written. Neither was refused by `resume_value`; **both** was refused
+nowhere, and the two paths disagreed about which wins - `resume_value` returns
+the decision, while the route charges the expensive allowance and screens the
+text whenever a clarification is present. So a request carrying both was charged
+for a regeneration it did not perform, and a user at their expensive limit was
+refused a plain grocery decision: precisely the stranded checkpoint that route's
+long comment exists to avoid.
+
+`GroceryDecision.edited_list` said "required when action is 'edit'" and was not.
+`review_grocery_list_node` treats a missing list as approval of what was shown,
+which is the right fallback inside a graph where the alternative is a stuck run
+- but through the API it meant `{"action": "edit"}` with no list answered
+`status: complete` with the original list and nothing to say the edits were
+never applied.
+
+And `RunRequest.stream` was described as the way to opt out of streaming and was
+read by nothing: the choice is which endpoint you call. A documented knob
+attached to nothing is worse than no knob.
+
+### What the three passes say about the first two
+
+Nothing here needed a new tool or a live service. Pass 1's worst finding came
+from reading a unique constraint beside the code that writes it and then
+**running** the two lines to see, rather than deciding it looked fine; the rest
+came from asking a different question each time. Which is the same lesson this
+repository keeps arriving at from other directions: the green check says the
+code does what the last person assumed, and the way past that is to probe the
+thing.
+
+### What the review found, after three passes of my own
+
+Three findings, and the useful thing about them is that none was a bug in the
+code: all three were about what the new tests do not reach.
+
+**Nothing performed a successful `PUT /users/me/allergies`.** The three test
+references to that path were an unauthenticated rejection, a rate-limit
+attachment, and the 422 added here for an over-long list. Every success-path
+test written in pass 1 - the overlap case, the retained severity, the severity
+change - calls `UserCRUD.set_allergies` directly. So the defect this change
+exists to fix is "the endpoint answers 500", and nothing asserted that it
+answers 200: a later break in the route rather than the CRUD would pass the
+whole suite, and the *accepting* side of the new cap was never exercised at all.
+There is now a test that drives the route - including the exact edit that used
+to fail, and a list of exactly `MAX_ALLERGIES`.
+
+**The race recovery rolled back the whole session.** `create_from_sub` used
+`session.rollback()`, which discards the request-scoped session every other CRUD
+in the request shares. Safe as called - `get_or_create_user_from_sso` runs before
+any other write - but the docstring explained the race and said nothing about
+the scope, so a later caller provisioning a user after uncommitted work would
+have lost it on the one branch that only fires under a race, been handed a user
+anyway, and seen nothing wrong. The insert sits in a **savepoint** now, which
+required not going through `CRUDBase.create` at all, since its `commit` cannot
+be undone selectively. A test holds an uncommitted edit across the recovery.
+
+**Clearing the list to empty was untested**, though the UI offers exactly that
+and reports "Saved: no allergies recorded." With the rewrite, an empty list runs
+entirely through the removal loop - the symmetric half of the overlap bug, and
+the same two lines of test prove it.
+
+### And what the second review found
+
+No bug in the code this time. One overstated note and two tests that did not
+prove what they claimed - which is worth recording, because all six findings
+across two reviews were of that kind, and the three passes before them had
+already taken the defects out.
+
+**The severity note promised more than users get.** Pass-through is real at the
+API, but `app.js` sends `severity: "avoid"` for every row with no control
+offered, and nothing reads `Allergy.severity` at all - not the guard, not
+`rags/filters.py`, not the planner prompt. So a severity set through the API is
+still flattened by the next save from the UI, and no plan behaves differently
+either way. Not a regression, since the old reinsert reset it to the same
+default; the fix is to say so, which `CLAUDE.md` now does. What the change
+actually buys is that the API stops discarding a field it validates.
+
+**The transcription-pointer test could not fail.** It passed `mark_indexed` the
+same `ocr_cache_blob` that `record_ocr` had written, so it held whether the
+method wrote the column, ignored its arguments or never touched the row. It
+passes a *different* pointer now and asserts the argument wins - which is the
+behaviour that makes an omitted argument destructive, and therefore the reason
+the defaults had to go.
+
+**And the savepoint test asserted an attribute rather than a row.** The hazard
+was a database fact, and an object still in the identity map holds the edited
+value either way. It commits, expires and re-selects now. The fix itself is
+sound: `begin_nested()` flushes pending state *before* emitting the SAVEPOINT,
+so the request's other work survives - confirmed by probing it rather than by
+reading the documentation.
+
+Eighteen tests added, 660 passing, ruff and mypy clean.

@@ -9,7 +9,7 @@ Document Intelligence · Content Safety · Azure SQL · Cosmos DB · Container A
 
 **All six phases are complete.** The stack is deployed by its own pipeline,
 and it has been used: a photographed recipe is read by the deployed worker,
-chunked, tagged with its allergens, indexed and retrieved. 642 tests, with
+chunked, tagged with its allergens, indexed and retrieved. 660 tests, with
 lint, types and an agent eval on every push.
 
 - [`docs/progress.md`](docs/progress.md) — what happened, pull request by pull request
@@ -173,7 +173,7 @@ Driver 18 for SQL Server.
 cd api
 cp .env.example .env     # fill in Entra ID at minimum
 uv sync
-uv run pytest            # 642 tests, no Azure resources required
+uv run pytest            # 660 tests, no Azure resources required
 uv run alembic upgrade head
 uv run uvicorn main:app --reload
 ```
@@ -213,7 +213,7 @@ inside the token path.
 
 ```bash
 cd api
-uv run pytest                 # 642, in-memory SQLite, no network
+uv run pytest                 # 660, in-memory SQLite, no network
 uv run ruff check . && uv run mypy .
 ```
 

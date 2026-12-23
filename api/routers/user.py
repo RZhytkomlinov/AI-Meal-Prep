@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, status
+from typing import Annotated
+
+from fastapi import APIRouter, Body, Depends, status
 
 from cruds.user import UserCRUD
 from dependencies.auth_deps import get_current_user
@@ -11,6 +13,10 @@ from models.user import User
 from schemas.user import AllergyIn, PreferenceIn, UserOut
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+# Enough for any real diet; small enough that the whole list still fits in a
+# search filter and a prompt.
+MAX_ALLERGIES = 50
 
 
 @router.put(
@@ -21,11 +27,15 @@ router = APIRouter(prefix="/users", tags=["users"])
     "containing these, so the list is replaced wholesale rather than merged.",
 )
 async def set_allergies(
-    allergies: list[AllergyIn],
+    # Capped. Every label is copied into each search's OData filter and into
+    # the planner's prompt, so an unbounded list is a request that makes every
+    # later request of that user's fail - and the filter is access control, so
+    # it is not a limit to discover in production.
+    allergies: Annotated[list[AllergyIn], Body(max_length=MAX_ALLERGIES)],
     user: User = Depends(get_current_user),
     crud: UserCRUD = Depends(get_user_crud),
 ) -> User:
-    return await crud.set_allergies(user, [a.label for a in allergies])
+    return await crud.set_allergies(user, allergies)
 
 
 @router.put(

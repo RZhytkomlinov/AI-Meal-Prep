@@ -679,3 +679,62 @@ def test_the_run_config_carries_safety_to_the_tool(settings):
     config = agent_router._run_config(User(id=7, sub="s"), "week", None, safety)
 
     assert config["configurable"]["safety"] is safety
+
+
+async def test_a_two_hundred_that_is_not_json_is_not_a_pass():
+    """A 200 whose body will not parse is the gateway's answer, not the
+    service's.
+
+    ``response.json()`` was unguarded, and ``JSONDecodeError`` is a
+    ``ValueError`` - neither an ``AzureError`` nor a ``TimeoutError``, so it
+    escaped ``check_prompt`` untouched. In a request that is a 500 rather than
+    the documented 503; at retrieval, where the caller fails open by catching
+    ``SafetyUnavailable``, it would have failed the whole agent run instead.
+    A captive portal or a front-door incident answering 200 with HTML is the
+    ordinary way to see it.
+    """
+    client = FakeContentSafetyClient(shield=json.JSONDecodeError("Expecting value", "<html>", 0))
+    safety = _safety(client)
+
+    with pytest.raises(SafetyUnavailable):
+        await safety.check_prompt("plan my week")
+
+
+async def test_an_unreadable_shield_body_is_a_503_in_a_request():
+    """The end of the same path: the 503 the docstring promises."""
+    client = FakeContentSafetyClient(shield=json.JSONDecodeError("Expecting value", "<html>", 0))
+    safety = _safety(client)
+
+    with pytest.raises(HTTPException) as caught:
+        await screen_user_text(safety, "plan my week", what="a planning request")
+
+    assert caught.value.status_code == 503
+
+
+async def test_both_screens_failing_leaves_no_exception_unretrieved():
+    """Both halves share an account, so the common failure is both at once.
+
+    ``asyncio.gather`` without ``return_exceptions`` raises the first failure
+    and leaves the sibling running with nobody to retrieve its result, which
+    asyncio reports as "Task exception was never retrieved" - a spurious error
+    line for every refused request, during the incident when the logs matter
+    most. Asserted by failing the retrieval of both and checking the loop
+    recorded no unhandled exception.
+    """
+    client = FakeContentSafetyClient(error=ServiceRequestError("account unreachable"))
+    safety = _safety(client)
+
+    unhandled: list[dict[str, object]] = []
+    loop = asyncio.get_running_loop()
+    previous = loop.get_exception_handler()
+    loop.set_exception_handler(lambda _loop, context: unhandled.append(context))
+    try:
+        with pytest.raises(HTTPException) as caught:
+            await screen_user_text(safety, "plan my week", what="a planning request")
+        # Let anything abandoned be collected and reported.
+        await asyncio.sleep(0)
+    finally:
+        loop.set_exception_handler(previous)
+
+    assert caught.value.status_code == 503
+    assert unhandled == []

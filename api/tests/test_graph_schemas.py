@@ -18,6 +18,12 @@ from agent.graph_schemas import (
     WeekPlan,
     aggregate,
 )
+from schemas.agent import (
+    ClarificationAnswer,
+    GroceryDecision,
+    ResumeRequest,
+    RunRequest,
+)
 
 
 def _meal(name: str, *ingredients: tuple[str, float | None, str | None]) -> Meal:
@@ -186,3 +192,61 @@ def test_week_plan_ignores_unknown_fields():
     )
     assert plan.days[0].dinner is not None
     assert plan.days[0].dinner.name == "A"
+
+
+# --- the API's resume contract, which used to be a docstring only -------------
+
+
+def test_a_resume_must_carry_exactly_one_kind_of_answer():
+    """``ResumeRequest`` has promised "exactly one" since it was written.
+
+    Neither was already refused, by ``resume_value``. Both was refused nowhere,
+    and the two code paths disagreed about which one wins: ``resume_value``
+    returns the decision, while the route charges the expensive allowance and
+    screens the text whenever a clarification is present. A request carrying
+    both was therefore charged for a regeneration it did not perform - and a
+    user at their expensive limit was refused a plain grocery decision, which
+    is precisely the stranded checkpoint the route is built to avoid.
+    """
+    with pytest.raises(ValidationError, match="exactly one"):
+        ResumeRequest(
+            session_id="s",
+            decision=GroceryDecision(action="approve"),
+            clarification=ClarificationAnswer(answer="two people"),
+        )
+
+    with pytest.raises(ValidationError, match="exactly one"):
+        ResumeRequest(session_id="s")
+
+    # And one of each is still fine.
+    assert ResumeRequest(
+        session_id="s", decision=GroceryDecision(action="approve")
+    ).resume_value() == {"action": "approve", "edited_list": None}
+    assert ResumeRequest(
+        session_id="s", clarification=ClarificationAnswer(answer="two people")
+    ).resume_value() == {"answer": "two people"}
+
+
+def test_an_edit_must_carry_the_edited_list():
+    """``edited_list`` was documented as required for an edit and was not.
+
+    ``review_grocery_list_node`` treats a missing list as approval of what was
+    shown - the right fallback inside the graph, where the alternative is a
+    stuck run. Through the API it meant ``{"action": "edit"}`` with no list
+    answered ``status: complete`` with the original list and said nothing about
+    the edits never having been applied.
+    """
+    with pytest.raises(ValidationError, match="edited_list"):
+        GroceryDecision(action="edit")
+
+    with pytest.raises(ValidationError, match="edited_list"):
+        GroceryDecision(action="edit", edited_list={})
+
+    assert GroceryDecision(action="edit", edited_list={"items": []}).edited_list == {"items": []}
+
+
+def test_the_run_request_carries_no_knob_that_nothing_reads():
+    """``stream: bool`` was described as the way to opt out of streaming and
+    was read by nothing: the endpoint decides. Kept as a test because the
+    tempting fix is to re-add the field rather than wire it up."""
+    assert "stream" not in RunRequest.model_fields
