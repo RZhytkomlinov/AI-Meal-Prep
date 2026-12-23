@@ -1072,8 +1072,8 @@ reads first did not. It now gives the command and the reason.
 
 ## PR 24 - the notes made true again
 
-**What it does.** No code. Six places in the three documents still described a
-project that had been finished out from under them.
+**What it does.** No code. Five places in the three documents still described
+a project that had been finished out from under them.
 
 The convention says every pull request updates `CLAUDE.md`,
 `docs/implementation-plan.md` and this file in the same commits as the code,

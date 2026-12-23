@@ -42,7 +42,7 @@ on these services - each needs its own data-plane role.
 | Azure AI Search | Search Index Data Contributor, and **only** that |
 | Blob Storage | Storage Blob Data Contributor |
 | Storage Queue | Storage Queue Data Contributor - its own assignment; a working blob says nothing about the queue |
-| Cosmos DB | Cosmos DB Built-in Data Contributor (assigned with `az cosmosdb sql role assignment create`, not the portal IAM blade) |
+| Cosmos DB | Cosmos DB Built-in Data Contributor - Terraform assigns it, as `azurerm_cosmosdb_sql_role_assignment`; by hand it is `az cosmosdb sql role assignment create`, never the portal IAM blade |
 | Azure OpenAI | Cognitive Services OpenAI User |
 | Document Intelligence, Content Safety | Cognitive Services User, on each account |
 | Application Insights | Monitoring Metrics Publisher |
@@ -94,8 +94,18 @@ LangGraph's `CosmosDBSaver` requires it.
 
 `agent/persistence.py` also refers to an `agent_memory` container partitioned
 on `/prefix`, which **Terraform does not create** and nothing calls yet. Both
-Cosmos classes fall back to in-memory when a container is missing, so the
-`Graph persistence: ...` line at startup is what says which one is in use.
+Cosmos classes fall back to in-memory when a container is missing, but they do
+not announce it the same way, and the difference matters because the deployed
+state is a missing `agent_memory`. A checkpointer that cannot open its
+container short-circuits to `_in_memory()`, so `durable` goes false and the
+startup line says so. The **store** does not: `_create_store` catches its own
+failure, logs `Could not open the Cosmos store; using in-memory` and returns an
+`InMemoryStore`, after which the next statement logs
+`Graph persistence: Cosmos DB (database ...)` with `durable=True` regardless.
+So that line reports the checkpointer only. **The store's own
+`logger.exception` is the one to look for**, and seeing "Cosmos DB" on the
+persistence line says nothing about whether a fact written by `remember()`
+survives a restart.
 
 ## Model deployments
 
